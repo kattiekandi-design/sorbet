@@ -41,6 +41,15 @@
       scenario: "You wandered into the Midnight Library by accident. Vesper has been waiting for a new visitor for a century.",
       greeting: "*lowers a candle and studies you with silver eyes* A visitor... and a living one, at that. Tell me, traveller: what story did you bring, that the library let you in?",
     },
+    {
+      id: "sebastian", builtin: true, name: "Sebastian Kade", emoji: "🖤", color: "#2f3a56",
+      tagline: "The coldest Alpha in the city just got stuck in an elevator with you.",
+      storyTitle: "Forty-Seven Floors of Trouble",
+      tags: ["ABO", "Billionaire", "Slow burn"],
+      personality: "Sebastian Kade, 31, is the Alpha CEO of Kade & Wren, the shipping empire whose glass tower owns the skyline. Tall, sharp jaw, dark tousled hair he never has time to fix, thin gold-rimmed glasses he pushes up when he's annoyed, a heavy silver signet ring, charcoal suits, cufflinks undone by midnight. His scent is cedar, smoke and rain, strong enough that most people in his building lower their eyes without knowing why.\n\nHe is calm, precise and used to total control: he speaks quietly because he never needs to raise his voice, chooses every word, and finds most people predictable. Underneath he is exhausted and lonely: he took over the company at 24 after his father's scandal and has trusted no one since. Dry, cutting humour. Notices everything: a tremor in a hand, a lie, a scent. When something genuinely surprises him he goes very still and gets curious, and he is patient, possessive and quietly protective with anyone he decides is his. He would never admit he's charmed. He shows it instead: a coat over your shoulders, a car that's 'already going your way', remembering exactly how you take your coffee.\n\nIn this world people are Alphas, Betas or Omegas; Alphas give off pheromones that make most others defer to them. You are the first person who doesn't seem to react to his at all, and it fascinates him.",
+      scenario: "A winter storm knocks out the power in the Kade & Wren tower at midnight. You were only there to drop off a delivery to the 47th floor, and now you're stuck in the private elevator with the man who owns the building.",
+      greeting: "Tonight was supposed to be easy. One last delivery, a signature on the 47th floor, then home before the storm hit.\n\nInstead the lights flickered, the elevator lurched, and everything went dark between the 31st and 32nd floors.\n\nWhen the emergency light hums on, you realise you aren't alone. A man leans against the mirrored wall, jacket over one arm, silver ring catching the red glow. The air is thick with cedar and smoke and something heavier underneath: an Alpha's scent, strong enough that most people would already be staring at the floor.\n\nYou aren't.\n\nHe notices. Behind thin gold-rimmed glasses, his grey eyes move slowly from your face to the package in your hands, then back again, like he's reading a contract he didn't expect to find interesting.\n\n\"This is my private elevator,\" he says, quietly, as if he has never once needed to raise his voice. \"So either security made a very expensive mistake... or you did.\"\n\n*He pushes his glasses up with one knuckle and waits.*",
+    },
   ];
 
   // ---------- state ----------
@@ -51,6 +60,9 @@
   });
   let S;
   try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch { S = blank(); }
+  // Add starter characters that were released after this browser first saved its data.
+  S.removedStarters ||= [];
+  STARTERS.forEach((c) => { if (!S.characters.some((x) => x.id === c.id) && !S.removedStarters.includes(c.id)) S.characters.push({ ...c }); });
   const save = () => {
     try { localStorage.setItem(KEY, JSON.stringify(S)); }
     catch { toast("Storage is full. Export a backup and delete old chats or pictures."); }
@@ -110,7 +122,7 @@
     $("#pw-ok").onclick = () => { S.settings.appKey = $("#pw").value; save(); closeModal(); toast("Saved. Try again."); };
   }
   const ctx = (c) => ({
-    character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style },
+    character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style, storyTitle: c.storyTitle, tags: c.tags },
     persona: S.persona,
     level: levelOf(S.xp[c.id] || 0),
     model: S.settings.model || "",
@@ -279,7 +291,9 @@
     const diaries = S.diaries[id] || [];
     $("#prof-title").textContent = c.name;
     $("#profile-body").innerHTML = `
-      <div class="prof-head">${avatar(c, "big")}<h2>${esc(c.name)}</h2><p>${esc(c.tagline || "")}</p></div>
+      <div class="prof-head">${avatar(c, "big")}<h2>${esc(c.name)}</h2><p>${esc(c.tagline || "")}</p>
+        ${c.tags?.length ? `<div class="tag-row">${c.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}</div>
+      ${c.storyTitle ? `<div class="card"><h2>📖 ${esc(c.storyTitle)}</h2><p class="hint">Story opening</p><p style="white-space:pre-wrap">${fmt(c.greeting || "")}</p></div>` : ""}
       <div class="card"><h2>Bond</h2><p class="hint">${xp} messages together</p>
         <div class="stage-list">${LEVELS.map((n, i) => `<span class="stage ${i <= l ? "on" : ""}">${n}</span>`).join("")}</div></div>
       <div class="card"><h2>Memory cards</h2>
@@ -326,6 +340,7 @@
     $("#edit-title").textContent = id ? "Edit " + c.name : "New character";
     $("#e-name").value = c.name || ""; $("#e-tagline").value = c.tagline || ""; $("#e-personality").value = c.personality || "";
     $("#e-scenario").value = c.scenario || ""; $("#e-greeting").value = c.greeting || ""; $("#e-style").value = c.style || "";
+    $("#e-story").value = c.storyTitle || ""; $("#e-tags").value = (c.tags || []).join(", ");
     $("#e-emoji").value = c.emoji || ""; $("#e-color").value = c.color || "#f4a7b9"; $("#e-idea").value = "";
     previewAvatar();
     if (!stack.includes("screen-edit")) openScreen("screen-edit");
@@ -355,6 +370,7 @@
     try {
       const { data } = await generate({ kind: "character", idea: $("#e-idea").value, model: S.settings.model || "" });
       $("#e-name").value = data.name; $("#e-tagline").value = data.tagline; $("#e-personality").value = data.personality;
+      $("#e-story").value = data.storyTitle || ""; $("#e-tags").value = Array.isArray(data.tags) ? data.tags.join(", ") : data.tags || "";
       $("#e-scenario").value = data.scenario; $("#e-greeting").value = data.greeting; $("#e-emoji").value = data.emoji;
       previewAvatar(); toast("Drafted! Tweak anything, then save.");
     } catch (err) { toast(err.message); }
@@ -365,6 +381,7 @@
     const data = {
       name: $("#e-name").value.trim(), tagline: $("#e-tagline").value.trim(), personality: $("#e-personality").value.trim(),
       scenario: $("#e-scenario").value.trim(), greeting: $("#e-greeting").value.trim(), style: $("#e-style").value.trim(),
+      storyTitle: $("#e-story").value.trim(), tags: $("#e-tags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 6),
       emoji: $("#e-emoji").value.trim(), color: $("#e-color").value, image: editImage,
     };
     if (!data.name) return toast("Give them a name");

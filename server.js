@@ -34,6 +34,8 @@ function characterSheet(c) {
     c.tagline && `Tagline: ${clip(c.tagline, 200)}`,
     c.personality && `Personality & background:\n${clip(c.personality, 4000)}`,
     c.scenario && `Scenario / setting:\n${clip(c.scenario, 2000)}`,
+    c.storyTitle && `Story title: ${clip(c.storyTitle, 150)}`,
+    c.tags?.length && `Genre tags: ${c.tags.slice(0, 8).map((t) => clip(t, 30)).join(", ")}`,
     c.style && `Style guidance: ${clip(c.style, 1000)}`,
   ].filter(Boolean).join("\n");
 }
@@ -42,6 +44,14 @@ function personaSheet(p) {
   const name = clip(p?.name, 80) || "the user";
   return p?.bio ? `${name}. About them: ${clip(p.bio, 1500)}` : name;
 }
+
+const CHAT_STYLE = `- This is a texting-style chat. Usually reply in 1-4 short paragraphs; match the user's energy and length.
+- Put physical actions and expressions in *asterisks*, dialogue in plain text.
+- Have your own opinions, moods, small details of your day, and ask things back. Remember what was said earlier.`;
+const STORY_STYLE = `- This is an interactive story, written like a romance novel. Narrate in vivid prose: the character in third person, the user as "you", present or past tense to match the story so far.
+- Usually 2-5 paragraphs: setting and atmosphere, the character's actions, expressions and body language, and their dialogue in "quotes".
+- Show the character's inner tension through small details (a glance, a pause, his scent, his hands) rather than stating feelings outright. Build slowly; let tension and chemistry grow over time.
+- Move the plot forward: introduce small events, complications and choices, and end each reply at a moment that invites the user to act.`;
 
 function chatSystem({ character, persona, level, memories }) {
   const lvl = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level | 0))];
@@ -58,10 +68,8 @@ RELATIONSHIP
 Current closeness: ${lvl} (level ${level | 0} of ${LEVELS.length - 1}). Let warmth, openness and familiarity match this stage, growing naturally over time. Don't announce the level.
 ${mem ? `\nSHARED MEMORIES (things that happened between you)\n${mem}\n` : ""}
 HOW TO WRITE
-- This is a texting-style chat. Usually reply in 1-4 short paragraphs; match the user's energy and length.
-- Put physical actions and expressions in *asterisks*, dialogue in plain text.
-- Have your own opinions, moods, small details of your day, and ask things back. Remember what was said earlier.
-- Never write the user's actions, thoughts or lines for them.
+${character.storyTitle ? STORY_STYLE : CHAT_STYLE}
+- Never write the user's actions, thoughts, feelings or lines for them: stop and leave room for them to respond.
 - Keep it in a PG-13 range.`;
 }
 
@@ -223,7 +231,7 @@ app.post("/api/generate", checkKey, async (req, res) => {
       break;
     case "character":
       system = "You design original characters for a companion chat app. Make them vivid, specific and pleasant to talk with. Never copy existing copyrighted characters. Reply with a JSON object only.";
-      prompt = `Create a character from this idea: "${clip(idea, 600) || "surprise me"}".\nReturn JSON with exactly these string fields:\n- name\n- tagline: under 10 words\n- emoji: one emoji for their avatar\n- personality: 120-200 words covering looks, personality, background, quirks, how they talk\n- scenario: 1-2 sentences on the setting where they meet the user\n- greeting: their first chat message, 1-3 sentences with an *action* in asterisks`;
+      prompt = `Create a character from this idea: "${clip(idea, 600) || "surprise me"}".\nReturn JSON with exactly these string fields:\n- name\n- tagline: under 10 words\n- emoji: one emoji for their avatar\n- personality: 120-200 words covering looks, personality, background, quirks, how they talk\n- scenario: 1-2 sentences on the setting where they meet the user\n- greeting: their first chat message, 1-3 sentences with an *action* in asterisks\n- storyTitle: a catchy story title (romance-novel style)\n- tags: a comma-separated list of 2-4 short genre tags`;
       json = true;
       break;
     default:

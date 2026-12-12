@@ -156,3 +156,6 @@ label input:focus, label textarea:focus { border-color: var(--accent); }
 @keyframes pop { from { transform: scale(.85); opacity: 0; } }
 .toast { position: absolute; left: 50%; bottom: 86px; transform: translateX(-50%); z-index: 60; background: var(--ink);
   color: var(--bg); padding: 9px 16px; border-radius: 99px; font-size: 14px; max-width: 88%; text-align: center; }
+
+.tag-row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
+.tag { font-size: 12px; padding: 3px 12px; border-radius: 99px; border: 1.5px solid var(--accent); color: var(--accent); font-weight: 700; }
