@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+<meta name="theme-color" content="#fbeee8" />
+<title>Sorbet</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="icon.svg" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+  <!-- main tabs -->
+  <section id="view-chats" class="view active">
+    <header class="top"><h1>Sorbet</h1><button class="icon-btn" id="btn-new-char" title="Create character">＋</button></header>
+    <div class="scroll" id="chat-list"></div>
+  </section>
+
+  <section id="view-moments" class="view">
+    <header class="top"><h1>Moments</h1><button class="icon-btn" id="btn-refresh-moments" title="New posts">↻</button></header>
+    <div class="scroll" id="moment-list"></div>
+  </section>
+
+  <section id="view-me" class="view">
+    <header class="top"><h1>Me</h1></header>
+    <div class="scroll pad">
+      <div class="card">
+        <h2>Your persona</h2>
+        <p class="hint">Characters see this when they talk to you.</p>
+        <label>Name<input id="p-name" maxlength="60" placeholder="What should they call you?" /></label>
+        <label>About you<textarea id="p-bio" rows="4" maxlength="1500" placeholder="A few lines: looks, vibe, what you like…"></textarea></label>
+        <button class="btn" id="btn-save-persona">Save persona</button>
+      </div>
+      <div class="card">
+        <h2>Settings</h2>
+        <label class="row"><input type="checkbox" id="s-tts" /> Read replies aloud</label>
+        <label>App password<input id="s-key" type="password" placeholder="Only if you set APP_PASSWORD on the server" /></label>
+        <button class="btn ghost" id="btn-save-settings">Save settings</button>
+      </div>
+      <div class="card">
+        <h2>Your data</h2>
+        <p class="hint">Everything is saved in this browser only. Back it up to move it to another device.</p>
+        <div class="row gap"><button class="btn ghost" id="btn-export">Export backup</button><label class="btn ghost file">Import backup<input type="file" id="file-import" accept="application/json" hidden /></label></div>
+        <button class="btn danger" id="btn-reset">Erase everything</button>
+      </div>
+    </div>
+  </section>
+
+  <nav id="tabs">
+    <button data-tab="chats" class="active"><span>💬</span>Chats</button>
+    <button data-tab="moments"><span>✨</span>Moments</button>
+    <button data-tab="me"><span>🙂</span>Me</button>
+  </nav>
+
+  <!-- chat screen -->
+  <section id="screen-chat" class="screen">
+    <header class="top chat-top">
+      <button class="icon-btn" data-close>‹</button>
+      <div class="who" id="chat-who"></div>
+      <button class="icon-btn" id="btn-char-profile" title="Profile">⋯</button>
+    </header>
+    <div class="bond" id="chat-bond"></div>
+    <div class="scroll" id="messages"></div>
+    <form id="composer">
+      <button type="button" class="icon-btn" id="btn-mic" title="Voice input">🎤</button>
+      <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
+      <button class="send" id="btn-send" title="Send">➤</button>
+    </form>
+  </section>
+
+  <!-- character profile -->
+  <section id="screen-profile" class="screen">
+    <header class="top"><button class="icon-btn" data-close>‹</button><h1 id="prof-title">Profile</h1><span></span></header>
+    <div class="scroll pad" id="profile-body"></div>
+  </section>
+
+  <!-- character editor -->
+  <section id="screen-edit" class="screen">
+    <header class="top"><button class="icon-btn" data-close>‹</button><h1 id="edit-title">New character</h1><span></span></header>
+    <div class="scroll pad">
+      <div class="card ai-card">
+        <h2>✨ Create with AI</h2>
+        <div class="row gap"><input id="e-idea" placeholder="e.g. a grumpy dragon who runs a tea shop" /><button class="btn" id="btn-ai-fill" type="button">Go</button></div>
+      </div>
+      <form class="card" id="edit-form">
+        <div class="avatar-pick">
+          <div class="avatar big" id="e-avatar-preview"></div>
+          <div class="col">
+            <label>Emoji<input id="e-emoji" maxlength="8" placeholder="🌸" /></label>
+            <label class="btn ghost file small">Upload picture<input type="file" id="e-image" accept="image/*" hidden /></label>
+          </div>
+        </div>
+        <label>Name<input id="e-name" required maxlength="60" /></label>
+        <label>Tagline<input id="e-tagline" maxlength="120" placeholder="One line shown in the list" /></label>
+        <label>Personality & background<textarea id="e-personality" rows="7" maxlength="4000" placeholder="Looks, personality, history, quirks, how they talk…"></textarea></label>
+        <label>Scenario<textarea id="e-scenario" rows="3" maxlength="2000" placeholder="Where and how you two meet"></textarea></label>
+        <label>First message<textarea id="e-greeting" rows="3" maxlength="2000" placeholder="*waves* Hey, you're new here!"></textarea></label>
+        <label>Extra style guidance (optional)<input id="e-style" maxlength="500" placeholder="e.g. writes in lowercase, uses lots of emoji" /></label>
+        <label>Colour<input id="e-color" type="color" value="#f4a7b9" /></label>
+        <button class="btn" type="submit">Save character</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

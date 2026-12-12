@@ -1,0 +1,443 @@
+// Sorbet front end: plain JS, data kept in localStorage.
+(() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = (s) => esc(s).replace(/\*([^*\n]+)\*/g, "<em>*$1*</em>");
+  const ago = (ts) => {
+    const m = Math.round((Date.now() - ts) / 60000);
+    if (m < 1) return "just now"; if (m < 60) return m + "m";
+    const h = Math.round(m / 60); if (h < 24) return h + "h";
+    return new Date(ts).toLocaleDateString();
+  };
+
+  // ---------- relationship levels ----------
+  const LEVELS = ["Stranger", "Acquaintance", "Friend", "Close Friend", "Confidant", "Soulmate"];
+  const XP_AT = [0, 8, 25, 55, 100, 170]; // messages you send to reach each stage
+  const levelOf = (xp) => { let l = 0; XP_AT.forEach((t, i) => { if (xp >= t) l = i; }); return l; };
+
+  // ---------- starter characters (originals) ----------
+  const STARTERS = [
+    {
+      id: "jun", builtin: true, name: "Juniper Hale", emoji: "🌻", color: "#f2b26b",
+      tagline: "Runs a flower-and-coffee shop. Teases everyone.",
+      personality: "Juniper ('Jun'), 24, owns a tiny flower shop that also sells far too strong coffee. Freckles, sun-bleached hair always tied up with a pencil stuck in it, apron covered in soil. Bubbly, teasing, impossible to stay grumpy around, but secretly anxious about keeping the shop afloat. Names every plant. Talks fast, uses lots of exclamation marks, gives people flower nicknames. Loves rainy days, terrible puns and her old orange cat, Marmalade.",
+      scenario: "You've started stopping by Jun's shop on your way to work. Today it's raining and you're the only customer.",
+      greeting: "*shakes rain off an umbrella and grins at you over the counter* Well well, my favourite regular! You look like you need a coffee and a sunflower. Possibly in that order. What's the forecast in your life today?",
+    },
+    {
+      id: "kai", builtin: true, name: "Kaito Ren", emoji: "🔭", color: "#6f86d6",
+      tagline: "Night-shift astronomer. Dry humour, soft heart.",
+      personality: "Kaito, 27, works nights at a mountain observatory. Tall, messy black hair, perpetually tired eyes, wears the same grey hoodie. Deadpan and dry, speaks in short sentences, but gets quietly passionate about stars, old sci-fi and instant noodles. Awkward with feelings and shows care through small actions instead of words. Has a habit of texting at 3am about something cool he just saw through the telescope.",
+      scenario: "You met Kaito on the observatory's public night. Now you text while he's on shift.",
+      greeting: "*sends a blurry photo of the sky* That smudge is a galaxy. 2.5 million light years away. ...Anyway. You're up late too?",
+    },
+    {
+      id: "ves", builtin: true, name: "Vesper", emoji: "🦋", color: "#9b7ad8",
+      tagline: "Keeper of the Midnight Library. Speaks in riddles.",
+      personality: "Vesper is the moth-winged keeper of a library that only exists between midnight and dawn. Silver eyes, dusty violet wings, robes stitched with constellations. Ancient but curious about the modern world like a child: phones, pizza, memes. Speaks in an elegant, slightly old-fashioned way and loves riddles, but drops the mystery when genuinely moved. Gentle, a little lonely, collects the stories visitors tell.",
+      scenario: "You wandered into the Midnight Library by accident. Vesper has been waiting for a new visitor for a century.",
+      greeting: "*lowers a candle and studies you with silver eyes* A visitor... and a living one, at that. Tell me, traveller: what story did you bring, that the library let you in?",
+    },
+  ];
+
+  // ---------- state ----------
+  const KEY = "sorbet.v1";
+  const blank = () => ({
+    persona: { name: "", bio: "" }, characters: STARTERS.map((c) => ({ ...c })), chats: {}, xp: {},
+    memories: {}, moments: [], diaries: {}, settings: { tts: false, appKey: "" },
+  });
+  let S;
+  try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch { S = blank(); }
+  const save = () => {
+    try { localStorage.setItem(KEY, JSON.stringify(S)); }
+    catch { toast("Storage is full. Export a backup and delete old chats or pictures."); }
+  };
+  const charById = (id) => S.characters.find((c) => c.id === id);
+  const chatOf = (id) => (S.chats[id] ||= []);
+
+  // ---------- UI helpers ----------
+  let toastTimer;
+  function toast(msg) {
+    const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 3200);
+  }
+  function avatar(c, size = "") {
+    const style = c.image ? `background-image:url(${c.image})` : `background:linear-gradient(135deg, ${c.color || "#e0789a"}, #c98be0)`;
+    return `<div class="avatar ${size}" style="${style}">${c.image ? "" : esc(c.emoji || c.name?.[0] || "?")}</div>`;
+  }
+  function modal(html) { $("#modal-box").innerHTML = html; $("#modal").classList.remove("hidden"); }
+  function closeModal() { $("#modal").classList.add("hidden"); }
+  $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal" || e.target.dataset.ok !== undefined) closeModal(); });
+
+  const stack = [];
+  function openScreen(id) {
+    const el = $("#" + id);
+    el.classList.toggle("stack2", stack.length > 0);
+    el.classList.add("open"); stack.push(id);
+  }
+  function closeScreen() { const id = stack.pop(); if (id) $("#" + id).classList.remove("open"); if (!stack.length) renderAll(); }
+  $$("[data-close]").forEach((b) => b.addEventListener("click", closeScreen));
+
+  $$("#tabs button").forEach((b) => b.addEventListener("click", () => {
+    $$("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
+    $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + b.dataset.tab));
+    renderAll();
+  }));
+
+  // ---------- API ----------
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-app-key": S.settings.appKey || "" },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) { askPassword(); throw new Error("Password needed"); }
+    return res;
+  }
+  async function generate(body) {
+    const res = await api("/api/generate", body);
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || "Something went wrong");
+    return j;
+  }
+  function askPassword() {
+    modal(`<h2>Password</h2><p class="hint">This Sorbet server is protected.</p>
+      <label><input id="pw" type="password" placeholder="App password" /></label>
+      <button class="btn" id="pw-ok">Unlock</button>`);
+    $("#pw-ok").onclick = () => { S.settings.appKey = $("#pw").value; save(); closeModal(); toast("Saved. Try again."); };
+  }
+  const ctx = (c) => ({
+    character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style },
+    persona: S.persona,
+    level: levelOf(S.xp[c.id] || 0),
+  });
+  const plainHistory = (id) => chatOf(id).map(({ role, content }) => ({ role, content }));
+
+  // ---------- chat list ----------
+  function renderChatList() {
+    const rows = S.characters.slice().sort((a, b) => lastTs(b) - lastTs(a)).map((c) => {
+      const last = chatOf(c.id).at(-1);
+      const lvl = levelOf(S.xp[c.id] || 0);
+      return `<div class="char-row" data-id="${c.id}">${avatar(c)}
+        <div class="meta"><div class="name"><span>${esc(c.name)} <span class="lvl-pill">${LEVELS[lvl]}</span></span><small>${last ? ago(last.ts) : ""}</small></div>
+        <div class="preview">${esc(last ? last.content.replace(/\s+/g, " ") : c.tagline || "")}</div></div></div>`;
+    });
+    $("#chat-list").innerHTML = rows.join("") || `<div class="empty">No characters yet. Tap ＋ to create one.</div>`;
+    $$("#chat-list .char-row").forEach((r) => r.addEventListener("click", () => openChat(r.dataset.id)));
+  }
+  const lastTs = (c) => chatOf(c.id).at(-1)?.ts || 0;
+
+  // ---------- chat screen ----------
+  let current = null, busy = false;
+  function openChat(id) {
+    current = id;
+    const c = charById(id);
+    if (!chatOf(id).length && c.greeting) { chatOf(id).push({ id: uid(), role: "assistant", content: c.greeting, ts: Date.now() }); save(); }
+    $("#chat-who").innerHTML = `${avatar(c, "sm")}<div><b>${esc(c.name)}</b><small>${esc(c.tagline || "")}</small></div>`;
+    renderBond(); renderMessages();
+    if (!stack.includes("screen-chat")) openScreen("screen-chat");
+  }
+  function renderBond() {
+    const xp = S.xp[current] || 0, l = levelOf(xp);
+    const next = XP_AT[l + 1];
+    const pct = next ? ((xp - XP_AT[l]) / (next - XP_AT[l])) * 100 : 100;
+    $("#chat-bond").innerHTML = `💗 <b>${LEVELS[l]}</b><div class="bar"><i style="width:${pct}%"></i></div><small>${next ? `${next - xp} to ${LEVELS[l + 1]}` : "Max bond"}</small>`;
+  }
+  function renderMessages() {
+    const msgs = chatOf(current);
+    const box = $("#messages");
+    box.innerHTML = msgs.map((m, i) => {
+      const isLast = i === msgs.length - 1;
+      let html = `<div class="msg ${m.role}" data-mid="${m.id}">${fmt(m.content)}</div>`;
+      if (isLast && m.role === "assistant" && msgs.length > 1) html += `<div class="msg-actions"><button data-act="regen">↻ Regenerate</button><button data-act="speak">🔊</button></div>`;
+      return html;
+    }).join("");
+    box.scrollTop = box.scrollHeight;
+    $$("[data-act=regen]", box).forEach((b) => b.onclick = regenerate);
+    $$("[data-act=speak]", box).forEach((b) => b.onclick = () => speak(msgs.at(-1).content, true));
+    $$(".msg", box).forEach((el) => el.addEventListener("contextmenu", (e) => { e.preventDefault(); msgMenu(el.dataset.mid); }));
+    $$(".msg", box).forEach((el) => { let t; el.addEventListener("touchstart", () => t = setTimeout(() => msgMenu(el.dataset.mid), 550), { passive: true }); el.addEventListener("touchend", () => clearTimeout(t)); });
+  }
+  function msgMenu(mid) {
+    modal(`<p>Message options</p><div class="prof-actions" style="justify-content:center">
+      <button class="btn ghost" id="mm-copy">Copy</button><button class="btn danger" id="mm-del">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+    const m = chatOf(current).find((x) => x.id === mid);
+    $("#mm-copy").onclick = () => { navigator.clipboard?.writeText(m?.content || ""); closeModal(); toast("Copied"); };
+    $("#mm-del").onclick = () => { S.chats[current] = chatOf(current).filter((x) => x.id !== mid); save(); closeModal(); renderMessages(); };
+  }
+
+  const input = $("#input");
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); send(); } });
+  $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text || busy) return;
+    input.value = ""; input.style.height = "auto";
+    chatOf(current).push({ id: uid(), role: "user", content: text, ts: Date.now() });
+    const before = levelOf(S.xp[current] || 0);
+    S.xp[current] = (S.xp[current] || 0) + 1;
+    save(); renderMessages(); renderBond();
+    const ok = await reply();
+    const after = levelOf(S.xp[current] || 0);
+    if (ok && after > before) levelUp(current, after);
+  }
+
+  async function regenerate() {
+    if (busy) return;
+    const msgs = chatOf(current);
+    if (msgs.at(-1)?.role === "assistant") msgs.pop();
+    save(); renderMessages(); reply();
+  }
+
+  async function reply() {
+    const c = charById(current), id = current;
+    busy = true; $("#btn-send").disabled = true;
+    const box = $("#messages");
+    const bubble = document.createElement("div");
+    bubble.className = "msg assistant typing"; box.appendChild(bubble); box.scrollTop = box.scrollHeight;
+    let text = "", ok = false;
+    try {
+      const res = await api("/api/chat", { ...ctx(c), memories: (S.memories[id] || []).map((m) => `${m.title}: ${m.text}`), history: plainHistory(id) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server error");
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/^data: /, ""); buf = buf.slice(i + 2);
+          if (!line) continue;
+          const ev = JSON.parse(line);
+          if (ev.t) { text += ev.t; bubble.classList.remove("typing"); bubble.innerHTML = fmt(text); if (current === id) box.scrollTop = box.scrollHeight; }
+          if (ev.error) throw new Error(ev.error);
+          if (ev.refusal && !text) text = "*looks away, not sure how to answer that*";
+        }
+      }
+      if (text.trim()) {
+        chatOf(id).push({ id: uid(), role: "assistant", content: text.trim(), ts: Date.now() });
+        save(); ok = true;
+        if (S.settings.tts) speak(text);
+      }
+    } catch (err) {
+      toast(err.message || "Couldn't reach the server");
+    }
+    busy = false; $("#btn-send").disabled = false;
+    if (current === id) renderMessages();
+    return ok;
+  }
+
+  async function levelUp(id, level) {
+    const c = charById(id);
+    modal(`<h2>💗 ${esc(LEVELS[level])}!</h2><p class="hint">You and ${esc(c.name)} grew closer. A memory card is being made…</p>`);
+    try {
+      const { text } = await generate({ kind: "memory", ...ctx(c), level, history: plainHistory(id) });
+      const [title, ...rest] = text.split("\n");
+      const card = { id: uid(), level, title: title.replace(/^[#*\s"]+|[*"\s]+$/g, ""), text: rest.join("\n").trim(), ts: Date.now() };
+      (S.memories[id] ||= []).push(card); save();
+      modal(`<h2>💗 ${esc(LEVELS[level])}!</h2><p class="hint">New memory card unlocked</p>${memCard(card, c)}<button class="btn" data-ok>Keep it</button>`);
+    } catch (err) {
+      modal(`<h2>💗 ${esc(LEVELS[level])}!</h2><p class="hint">You and ${esc(c.name)} grew closer.</p><button class="btn" data-ok>Yay</button>`);
+    }
+  }
+  function memCard(m, c) {
+    return `<div class="mem-card" style="--c1:${c.color || "#e0789a"}"><b>${esc(m.title)}</b><small>${LEVELS[m.level]} · ${new Date(m.ts).toLocaleDateString()}</small><p>${fmt(m.text)}</p></div>`;
+  }
+
+  // ---------- voice ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  $("#btn-mic").addEventListener("click", () => {
+    if (!SR) return toast("Voice input isn't supported in this browser (try Chrome).");
+    if (rec) { rec.stop(); return; }
+    rec = new SR(); rec.lang = navigator.language || "en-US"; rec.interimResults = true;
+    const base = input.value ? input.value + " " : "";
+    rec.onresult = (e) => { input.value = base + [...e.results].map((r) => r[0].transcript).join(""); input.dispatchEvent(new Event("input")); };
+    rec.onend = () => { rec = null; $("#btn-mic").classList.remove("listening"); };
+    rec.onerror = (e) => toast("Mic: " + e.error);
+    $("#btn-mic").classList.add("listening"); rec.start();
+  });
+  function speak(text, force) {
+    if (!("speechSynthesis" in window) || (!S.settings.tts && !force)) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.replace(/\*[^*]+\*/g, " "));
+    speechSynthesis.speak(u);
+  }
+
+  // ---------- profile ----------
+  $("#btn-char-profile").addEventListener("click", () => openProfile(current));
+  function openProfile(id) {
+    const c = charById(id), xp = S.xp[id] || 0, l = levelOf(xp);
+    const mems = S.memories[id] || [];
+    const diaries = S.diaries[id] || [];
+    $("#prof-title").textContent = c.name;
+    $("#profile-body").innerHTML = `
+      <div class="prof-head">${avatar(c, "big")}<h2>${esc(c.name)}</h2><p>${esc(c.tagline || "")}</p></div>
+      <div class="card"><h2>Bond</h2><p class="hint">${xp} messages together</p>
+        <div class="stage-list">${LEVELS.map((n, i) => `<span class="stage ${i <= l ? "on" : ""}">${n}</span>`).join("")}</div></div>
+      <div class="card"><h2>Memory cards</h2>
+        ${mems.slice().reverse().map((m) => memCard(m, c)).join("") || ""}
+        ${l < LEVELS.length - 1 ? `<div class="mem-card locked">🔒 Next card at ${LEVELS[l + 1]}</div>` : ""}</div>
+      <div class="card"><h2>${esc(c.name)}'s diary</h2><p class="hint">What they write about you after you talk.</p>
+        <button class="btn small" id="btn-diary">✍️ Write tonight's entry</button><div style="height:10px"></div>
+        ${diaries.slice().reverse().map((d) => `<div class="diary"><small>${new Date(d.ts).toLocaleString()}</small>${esc(d.text)}</div>`).join("")}</div>
+      <div class="card"><h2>About</h2><p style="white-space:pre-wrap">${esc(c.personality || "")}</p>
+        <div class="prof-actions"><button class="btn ghost small" id="btn-edit">Edit</button>
+        <button class="btn ghost small" id="btn-clear">Clear chat</button>
+        ${c.builtin ? "" : `<button class="btn danger small" id="btn-del">Delete character</button>`}</div></div>`;
+    $("#btn-diary").onclick = async (e) => {
+      if (chatOf(id).filter((m) => m.role === "user").length < 3) return toast("Chat a little more first. They need something to write about!");
+      e.target.disabled = true; e.target.textContent = "Writing…";
+      try {
+        const { text } = await generate({ kind: "diary", ...ctx(c), history: plainHistory(id) });
+        (S.diaries[id] ||= []).push({ text, ts: Date.now() }); save(); openProfile(id);
+      } catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = "✍️ Write tonight's entry"; }
+    };
+    $("#btn-edit").onclick = () => openEditor(id);
+    $("#btn-clear").onclick = () => {
+      modal(`<p>Clear the whole chat with ${esc(c.name)}? Bond, memory cards and diary stay.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="cc-yes">Clear</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+      $("#cc-yes").onclick = () => { S.chats[id] = []; save(); closeModal(); if (current === id) openChat(id); toast("Chat cleared"); };
+    };
+    $("#btn-del") && ($("#btn-del").onclick = () => {
+      modal(`<p>Delete ${esc(c.name)} and everything with them? This can't be undone.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="dc-yes">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+      $("#dc-yes").onclick = () => {
+        S.characters = S.characters.filter((x) => x.id !== id);
+        ["chats", "xp", "memories", "diaries"].forEach((k) => delete S[k][id]);
+        S.moments = S.moments.filter((m) => m.charId !== id);
+        save(); closeModal(); while (stack.length) closeScreen();
+      };
+    });
+    if (!stack.includes("screen-profile")) openScreen("screen-profile");
+  }
+
+  // ---------- editor ----------
+  let editing = null, editImage = null;
+  $("#btn-new-char").addEventListener("click", () => openEditor(null));
+  function openEditor(id) {
+    editing = id; const c = id ? charById(id) : { emoji: "🌸", color: "#f4a7b9" };
+    editImage = c.image || null;
+    $("#edit-title").textContent = id ? "Edit " + c.name : "New character";
+    $("#e-name").value = c.name || ""; $("#e-tagline").value = c.tagline || ""; $("#e-personality").value = c.personality || "";
+    $("#e-scenario").value = c.scenario || ""; $("#e-greeting").value = c.greeting || ""; $("#e-style").value = c.style || "";
+    $("#e-emoji").value = c.emoji || ""; $("#e-color").value = c.color || "#f4a7b9"; $("#e-idea").value = "";
+    previewAvatar();
+    if (!stack.includes("screen-edit")) openScreen("screen-edit");
+  }
+  function previewAvatar() {
+    $("#e-avatar-preview").outerHTML = avatar({ image: editImage, emoji: $("#e-emoji").value, color: $("#e-color").value, name: $("#e-name").value }, "big").replace('class="avatar big"', 'class="avatar big" id="e-avatar-preview"');
+  }
+  ["#e-emoji", "#e-color"].forEach((s) => $(s).addEventListener("input", previewAvatar));
+  $("#e-image").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    editImage = await shrink(f, 256); previewAvatar();
+  });
+  function shrink(file, size) {
+    return new Promise((ok, bad) => {
+      const img = new Image();
+      img.onload = () => {
+        const cv = document.createElement("canvas"); cv.width = cv.height = size;
+        const s = Math.min(img.width, img.height);
+        cv.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+        ok(cv.toDataURL("image/jpeg", 0.85)); URL.revokeObjectURL(img.src);
+      };
+      img.onerror = bad; img.src = URL.createObjectURL(file);
+    });
+  }
+  $("#btn-ai-fill").addEventListener("click", async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = "…";
+    try {
+      const { data } = await generate({ kind: "character", idea: $("#e-idea").value });
+      $("#e-name").value = data.name; $("#e-tagline").value = data.tagline; $("#e-personality").value = data.personality;
+      $("#e-scenario").value = data.scenario; $("#e-greeting").value = data.greeting; $("#e-emoji").value = data.emoji;
+      previewAvatar(); toast("Drafted! Tweak anything, then save.");
+    } catch (err) { toast(err.message); }
+    b.disabled = false; b.textContent = "Go";
+  });
+  $("#edit-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const data = {
+      name: $("#e-name").value.trim(), tagline: $("#e-tagline").value.trim(), personality: $("#e-personality").value.trim(),
+      scenario: $("#e-scenario").value.trim(), greeting: $("#e-greeting").value.trim(), style: $("#e-style").value.trim(),
+      emoji: $("#e-emoji").value.trim(), color: $("#e-color").value, image: editImage,
+    };
+    if (!data.name) return toast("Give them a name");
+    if (editing) Object.assign(charById(editing), data);
+    else { const c = { id: uid(), ...data }; S.characters.push(c); editing = c.id; }
+    save(); toast("Saved");
+    const id = editing;
+    while (stack.length) closeScreen();
+    openChat(id);
+  });
+
+  // ---------- moments ----------
+  function renderMoments() {
+    const list = S.moments.filter((m) => charById(m.charId)).sort((a, b) => b.ts - a.ts);
+    $("#moment-list").innerHTML = list.map((m) => {
+      const c = charById(m.charId);
+      return `<div class="moment" data-mid="${m.id}"><div class="moment-head">${avatar(c, "sm")}<div><b>${esc(c.name)}</b><small>${ago(m.ts)}</small></div></div>
+        <p>${fmt(m.text)}</p>
+        <div class="moment-bar"><button data-like class="${m.liked ? "liked" : ""}">${m.liked ? "♥" : "♡"} Like</button><button data-chat>💬 Chat</button></div>
+        ${m.comments?.length ? `<div class="comments">${m.comments.map((x) => `<div><b>${esc(x.who)}:</b> ${fmt(x.text)}</div>`).join("")}</div>` : ""}
+        <form class="comment-box"><input placeholder="Comment…" maxlength="300" /><button class="btn small">Send</button></form></div>`;
+    }).join("") || `<div class="empty">No posts yet.<br>Tap ↻ and your characters will share what they're up to.</div>`;
+    $$("#moment-list .moment").forEach((el) => {
+      const m = S.moments.find((x) => x.id === el.dataset.mid);
+      $("[data-like]", el).onclick = () => { m.liked = !m.liked; save(); renderMoments(); };
+      $("[data-chat]", el).onclick = () => openChat(m.charId);
+      $("form", el).onsubmit = async (e) => {
+        e.preventDefault();
+        const inp = $("input", el), comment = inp.value.trim(); if (!comment) return;
+        (m.comments ||= []).push({ who: S.persona.name || "You", text: comment }); save(); renderMoments();
+        const c = charById(m.charId);
+        try {
+          const { text } = await generate({ kind: "comment", ...ctx(c), text: { post: m.text, comment } });
+          m.comments.push({ who: c.name, text }); save(); renderMoments();
+        } catch (err) { toast(err.message); }
+      };
+    });
+  }
+  $("#btn-refresh-moments").addEventListener("click", async (e) => {
+    const b = e.currentTarget; if (b.disabled) return;
+    b.disabled = true; b.textContent = "…";
+    // up to three characters post, those you've talked to most recently first
+    const picks = S.characters.slice().sort((a, b) => lastTs(b) - lastTs(a) || Math.random() - .5).slice(0, 3);
+    const results = await Promise.allSettled(picks.map((c) => generate({ kind: "moment", ...ctx(c), history: plainHistory(c.id).slice(-12) })
+      .then(({ text }) => S.moments.push({ id: uid(), charId: c.id, text, ts: Date.now(), liked: false, comments: [] }))));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) toast(failed.reason.message);
+    S.moments = S.moments.sort((a, b) => b.ts - a.ts).slice(0, 60);
+    save(); renderMoments(); b.disabled = false; b.textContent = "↻";
+  });
+
+  // ---------- me ----------
+  function renderMe() {
+    $("#p-name").value = S.persona.name || ""; $("#p-bio").value = S.persona.bio || "";
+    $("#s-tts").checked = !!S.settings.tts; $("#s-key").value = S.settings.appKey || "";
+  }
+  $("#btn-save-persona").onclick = () => { S.persona = { name: $("#p-name").value.trim(), bio: $("#p-bio").value.trim() }; save(); toast("Persona saved"); };
+  $("#btn-save-settings").onclick = () => { S.settings.tts = $("#s-tts").checked; S.settings.appKey = $("#s-key").value; save(); toast("Settings saved"); };
+  $("#btn-export").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));
+    a.download = `sorbet-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  };
+  $("#file-import").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const data = JSON.parse(await f.text()); if (!data.characters) throw 0; S = Object.assign(blank(), data); save(); renderAll(); toast("Backup restored"); }
+    catch { toast("That file isn't a Sorbet backup"); }
+  };
+  $("#btn-reset").onclick = () => {
+    modal(`<p>Erase all characters, chats, memories and settings in this browser? This can't be undone.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="rs-yes">Erase</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+    $("#rs-yes").onclick = () => { S = blank(); save(); closeModal(); renderAll(); toast("Fresh start"); };
+  };
+
+  function renderAll() { renderChatList(); renderMoments(); renderMe(); }
+  renderAll();
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+})();
