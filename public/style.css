@@ -208,3 +208,15 @@ details { margin: 4px 0 10px; } summary { cursor: pointer; color: var(--accent);
 .check-list label.row { margin: 0; color: var(--ink); }
 .row-menu { width: 32px; height: 32px; font-size: 16px; box-shadow: none; background: transparent; color: var(--muted); }
 #tabs button { font-size: 11px; }
+
+/* prompt manager + richer message formatting */
+#pm-box h3 { margin: 12px 0 4px; font-size: 16px; } #pm-box h3 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.pm-list { max-height: 420px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; }
+.pm-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.pm-row.off { opacity: .5; }
+.pm-row input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.pm-name { flex: 1; text-align: left; border: 0; background: none; cursor: pointer; font-size: 14px; padding: 2px 0; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-tag { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--line); color: var(--muted); }
+.mes-text pre.code { background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 10px; padding: 10px; white-space: pre-wrap; font: 13px/1.45 ui-monospace, Consolas, monospace; margin: 6px 0; }
+.mes-text code { background: rgba(0,0,0,.2); padding: 1px 5px; border-radius: 5px; font-size: .92em; }
+.mes-text hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }

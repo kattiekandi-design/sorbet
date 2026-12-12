@@ -6,7 +6,17 @@
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // SillyTavern-style formatting: **bold**, *actions* in italics, "dialogue" highlighted
-  const fmt = (s) => esc(s)
+  const fmt = (raw) => {
+    const blocks = [];
+    let s = esc(raw)
+      .replace(/```[\w-]*\n?([\s\S]*?)(```|$)/g, (_, code) => { blocks.push(code.replace(/\n$/, "")); return `\u0000${blocks.length - 1}\u0000`; })
+      .replace(/&lt;\/?[a-zA-Z][\w-]*&gt;\n?/g, "") // custom wrapper tags from presets, e.g. <affinity_board>
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/^-{3,}$/gm, "<hr>");
+    s = fmtInline(s);
+    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre class="code">${blocks[+i]}</pre>`);
+  };
+  const fmtInline = (s) => s
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
     .replace(/(&quot;|“)([^\n]*?)(&quot;|”)/g, '<q>$1$2$3</q>');
@@ -333,7 +343,7 @@
     let text = "";
     try {
       const res = await api("/api/chat", {
-        ...ctx(c), mode, gen: gen(), authorsNote: (S.notes || {})[id] || "", lore: activeLore(c, history),
+        ...ctx(c), mode, gen: genForSend(), authorsNote: (S.notes || {})[id] || "", lore: activeLore(c, history),
         memories: (S.memories[id] || []).map((m) => `${m.title}: ${m.text}`), history,
       }, aborter.signal);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server error");
@@ -349,6 +359,7 @@
           if (!line) continue;
           const ev = JSON.parse(line);
           if (ev.error) throw new Error(ev.error);
+          if (ev.reset) { text = ""; onText(""); }
           if (ev.t) { text += ev.t; onText(mode === "continue" ? text : text.trimStart()); }
         }
       }
@@ -589,7 +600,7 @@
 
 
   // ---------- presets (SillyTavern-style) ----------
-  const GEN_FIELDS = ["temperature", "maxTokens", "context", "topP", "topK", "minP", "repPen", "freqPen", "presPen", "systemPrompt"];
+  const GEN_FIELDS = ["temperature", "maxTokens", "context", "topP", "topK", "minP", "repPen", "freqPen", "presPen", "systemPrompt", "pm"];
   const BUILTIN_PRESETS = [
     { id: "p-default", builtin: true, name: "Sorbet Default", temperature: 0.9, maxTokens: 800, context: 60 },
     { id: "p-creative", builtin: true, name: "Creative", temperature: 1.15, maxTokens: 900, context: 60, topP: 0.95, freqPen: 0.3, presPen: 0.3 },
@@ -602,7 +613,11 @@
   const allPresets = () => [...BUILTIN_PRESETS, ...S.presets];
   const presetById = (id) => allPresets().find((p) => p.id === id);
   const blankGen = () => Object.fromEntries(GEN_FIELDS.map((k) => [k, ""]));
-  function applyPreset(p) { S.settings.gen = { ...blankGen(), ...Object.fromEntries(GEN_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) }; S.settings.presetId = p.id; }
+  function applyPreset(p) {
+    S.settings.gen = { ...blankGen(), ...JSON.parse(JSON.stringify(Object.fromEntries(GEN_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])))) };
+    if (!S.settings.gen.pm) delete S.settings.gen.pm;
+    S.settings.presetId = p.id;
+  }
   const gfield = { temperature: "#g-temp", maxTokens: "#g-max", context: "#g-ctx", topP: "#g-topp", topK: "#g-topk", minP: "#g-minp", repPen: "#g-rep", freqPen: "#g-freq", presPen: "#g-pres", systemPrompt: "#g-sys" };
   function renderGen() {
     const g = gen();
@@ -610,6 +625,7 @@
     $("#g-preset").value = S.settings.presetId || "p-default";
     for (const [k, sel] of Object.entries(gfield)) $(sel).value = g[k] ?? "";
     $("#g-temp-v").textContent = g.temperature;
+    renderPM();
   }
   function readGen() {
     const out = {};
@@ -618,6 +634,7 @@
       out[k] = k === "systemPrompt" ? v.trim() : v === "" ? "" : +v;
     }
     out.maxTokens ||= 800; out.context ||= 60;
+    if (gen().pm) out.pm = gen().pm;
     return out;
   }
   // settings save themselves as you change them
@@ -627,13 +644,13 @@
   $("#btn-preset-save").onclick = () => {
     const p = presetById($("#g-preset").value);
     if (!p || p.builtin) return $("#btn-preset-new").click();
-    Object.assign(p, readGen()); S.settings.gen = readGen(); save(); toast(`Saved "${p.name}"`);
+    Object.assign(p, JSON.parse(JSON.stringify(readGen()))); S.settings.gen = readGen(); save(); toast(`Saved "${p.name}"`);
   };
   $("#btn-preset-new").onclick = () => {
     modal(`<h2>Save preset</h2><label><input id="pn-name" maxlength="60" placeholder="Preset name" /></label><button class="btn" id="pn-ok">Save</button> <button class="btn ghost" data-ok>Cancel</button>`);
     $("#pn-ok").onclick = () => {
       const name = $("#pn-name").value.trim(); if (!name) return;
-      const p = { id: uid(), name, ...readGen() }; S.presets.push(p); S.settings.presetId = p.id; S.settings.gen = readGen();
+      const p = { id: uid(), name, ...JSON.parse(JSON.stringify(readGen())) }; S.presets.push(p); S.settings.presetId = p.id; S.settings.gen = readGen();
       save(); closeModal(); renderGen(); toast(`Saved "${name}"`);
     };
   };
@@ -652,17 +669,75 @@
       const j = JSON.parse(await f.text());
       // accepts Sorbet presets and SillyTavern text-completion / chat-completion presets
       const pick = (...ks) => { for (const k of ks) if (j[k] != null && j[k] !== "") return j[k]; return ""; };
+      const zeroOff = (v, off) => (v === "" || +v === off ? "" : v); // ST uses 0 / 1 to mean "off"
       const p = {
         id: uid(), name: j.name || f.name.replace(/\.json$/i, ""),
         temperature: pick("temperature", "temp") || 0.9, maxTokens: pick("maxTokens", "openai_max_tokens", "genamt", "max_length") || 800,
-        context: pick("context") || 60, topP: pick("topP", "top_p"), topK: pick("topK", "top_k"), minP: pick("minP", "min_p"),
-        repPen: pick("repPen", "rep_pen", "repetition_penalty"), freqPen: pick("freqPen", "freq_pen", "frequency_penalty"),
-        presPen: pick("presPen", "presence_pen", "presence_penalty"), systemPrompt: pick("systemPrompt", "system_prompt", "main_prompt") ||
+        context: pick("context") || (j.openai_max_context ? Math.min(300, Math.max(20, Math.round(j.openai_max_context / 250))) : 60),
+        topP: zeroOff(pick("topP", "top_p"), 1), topK: zeroOff(pick("topK", "top_k"), 0), minP: zeroOff(pick("minP", "min_p"), 0),
+        repPen: zeroOff(pick("repPen", "rep_pen", "repetition_penalty"), 1), freqPen: zeroOff(pick("freqPen", "freq_pen", "frequency_penalty"), 0),
+        presPen: zeroOff(pick("presPen", "presence_pen", "presence_penalty"), 0), systemPrompt: pick("systemPrompt", "system_prompt", "main_prompt") ||
           (Array.isArray(j.prompts) ? (j.prompts.find((x) => x.identifier === "main")?.content || "") : ""),
       };
-      S.presets.push(p); applyPreset(p); save(); renderGen(); toast(`Imported preset "${p.name}"`);
+      if (j.pm) p.pm = j.pm;
+      else if (Array.isArray(j.prompts) && Array.isArray(j.prompt_order)) {
+        // SillyTavern Prompt Manager: keep every block, its order and its on/off switch
+        const ord = j.prompt_order.reduce((a, b) => ((b.order || []).length > (a.order || []).length ? b : a), {}).order || [];
+        p.pm = {
+          prompts: j.prompts.map((x) => ({ identifier: x.identifier, name: x.name || x.identifier, role: x.role || "system", content: x.content || "",
+            marker: !!x.marker, injection_position: x.injection_position || 0, injection_depth: x.injection_depth ?? 4, injection_order: x.injection_order ?? 100 })),
+          order: ord.map((e) => ({ identifier: e.identifier, enabled: e.enabled !== false })),
+          impersonation: j.impersonation_prompt || "", continueNudge: j.continue_nudge_prompt || "", continuePrefill: !!j.continue_prefill,
+          scenarioFormat: j.scenario_format || "", wiFormat: j.wi_format || "",
+        };
+        p.systemPrompt = "";
+      }
+      S.presets.push(p); applyPreset(p); save(); renderGen();
+      toast(`Imported preset "${p.name}"${p.pm ? ` with ${p.pm.order.filter((e) => e.enabled).length}/${p.pm.order.length} prompts on` : ""}`);
     } catch { toast("That file isn't a preset"); }
   };
+  // ---------- prompt manager (toggle / edit the blocks of an ST preset) ----------
+  const MARKERS = { chatHistory: "Chat History", worldInfoBefore: "Lorebook (before)", worldInfoAfter: "Lorebook (after)", charDescription: "Character description",
+    charPersonality: "Character personality", scenario: "Scenario", personaDescription: "Your persona", dialogueExamples: "Example dialogue" };
+  function renderPM() {
+    const pm = gen().pm, box = $("#pm-box");
+    if (!pm) { box.innerHTML = ""; $("#g-sys").closest("label").style.display = ""; return; }
+    $("#g-sys").closest("label").style.display = "none"; // the preset's own prompts are used instead
+    const byId = Object.fromEntries(pm.prompts.map((x) => [x.identifier, x]));
+    const on = pm.order.filter((e) => e.enabled).length;
+    box.innerHTML = `<h3>🧩 Prompt Manager <small>${on}/${pm.order.length} on</small></h3>
+      <p class="hint">Like SillyTavern: switch blocks on/off, tap a name to read or edit it. Changes save to the current settings; press 💾 Save to keep them in the preset.</p>
+      <div class="pm-list">${pm.order.map((e, i) => {
+        const x = byId[e.identifier] || { name: e.identifier };
+        const tag = x.marker ? `<span class="pm-tag">slot: ${esc(MARKERS[e.identifier] || e.identifier)}</span>` : +x.injection_position === 1 ? `<span class="pm-tag">in chat @${x.injection_depth}</span>` : x.role !== "system" ? `<span class="pm-tag">${esc(x.role)}</span>` : "";
+        return `<div class="pm-row ${e.enabled ? "" : "off"}" data-i="${i}"><input type="checkbox" ${e.enabled ? "checked" : ""} /><button class="pm-name">${esc(x.name)}</button>${tag}</div>`;
+      }).join("")}</div>
+      <button class="btn ghost small" id="btn-pm-remove">Remove prompt manager (use the simple system prompt)</button>`;
+    $$("#pm-box .pm-row").forEach((row) => {
+      const e = pm.order[+row.dataset.i];
+      $("input", row).onchange = (ev) => { e.enabled = ev.target.checked; row.classList.toggle("off", !e.enabled); save(); $("#pm-box h3 small").textContent = `${pm.order.filter((x) => x.enabled).length}/${pm.order.length} on`; };
+      $(".pm-name", row).onclick = () => {
+        const x = byId[e.identifier];
+        if (!x || x.marker) return toast(x ? `This is where Sorbet puts the ${MARKERS[e.identifier] || "content"}.` : "Missing prompt");
+        modal(`<h2>${esc(x.name)}</h2><p class="hint">Role: ${esc(x.role)}${+x.injection_position === 1 ? ` · inserted in the chat at depth ${x.injection_depth}` : ""}</p>
+          <label><textarea id="pm-text" rows="14"></textarea></label><button class="btn" id="pm-ok">Save</button> <button class="btn ghost" data-ok>Cancel</button>`);
+        $("#pm-text").value = x.content;
+        $("#pm-ok").onclick = () => { x.content = $("#pm-text").value; save(); closeModal(); toast("Prompt saved"); };
+      };
+    });
+    $("#btn-pm-remove").onclick = () => { delete S.settings.gen.pm; save(); renderGen(); toast("Prompt manager removed from current settings"); };
+  }
+  // only the switched-on blocks are sent with each message
+  function genForSend() {
+    const g = { ...gen() };
+    if (g.pm) {
+      const order = g.pm.order.filter((e) => e.enabled);
+      const ids = new Set(order.map((e) => e.identifier));
+      g.pm = { ...g.pm, order, prompts: g.pm.prompts.filter((x) => ids.has(x.identifier)) };
+    }
+    return g;
+  }
+
   function download(name, obj) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" }));

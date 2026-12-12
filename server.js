@@ -3,6 +3,7 @@
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
+import { buildPresetMessages } from "./preset.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -117,7 +118,7 @@ function cleanHistory(history, keep = 60) {
 }
 
 // Some models put their reasoning inside <think>...</think> in the reply text: hide it.
-const stripThink = (s) => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+const stripThink = (s) => s.replace(/<think(ing)?>[\s\S]*?(<\/think(ing)?>|$)/gi, "").replace(/^[\s\S]*?<\/think(ing)?>/i, "").trim();
 const pickModel = (m) => (typeof m === "string" && /^[\w./:@-]{2,120}$/.test(m.trim()) ? m.trim() : DEFAULT_MODEL);
 
 async function callAI(body) {
@@ -148,16 +149,30 @@ app.post("/api/chat", checkKey, async (req, res) => {
   persona = { ...persona, bio: M(persona?.bio) };
   history = (history || []).map((m) => ({ role: m.role, content: M(m.content) }));
 
-  // Continue / impersonate are asked for with a final instruction turn.
-  if (mode === "continue") {
-    history.push({ role: "user", content: "[Continue your previous reply from exactly where it stopped. Do not repeat any of it, do not restart; output only the continuation.]" });
-  } else if (mode === "impersonate") {
-    history.push({ role: "user", content: `[Write ${userName}'s next message in this roleplay, from ${userName}'s point of view and in their voice and style so far. Output only that message, nothing from ${charName}.]` });
-  }
-  const msgs = cleanHistory(history, num(gen.context, 4, 300, 60));
   const note = clip(M(authorsNote), 2000).trim();
-  const lastUser = msgs.findLast((m) => m.role === "user");
-  if (note && lastUser) lastUser.content += `\n\n[Author's note: ${note}]`;
+  const context = num(gen.context, 4, 300, 60);
+  let messages;
+  if (Array.isArray(gen.pm?.order) && gen.pm.order.length) {
+    // SillyTavern prompt-manager preset (e.g. imported from ST): its prompt blocks decide everything
+    const lvl = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level | 0))];
+    const mem = (memories || []).slice(-8).map((m) => `- ${clip(m, 300)}`).join("\n");
+    const relationship = `[Relationship between ${charName} and ${userName}: ${lvl}.${mem ? ` Shared memories:\n${mem}` : ""}]`;
+    messages = buildPresetMessages({
+      pm: gen.pm, character, persona, history, lore: lore.map(M), relationship, mode, authorsNote: note, context,
+      charName, userName, model: pickModel(model),
+    });
+  } else {
+    // Continue / impersonate are asked for with a final instruction turn.
+    if (mode === "continue") {
+      history.push({ role: "user", content: "[Continue your previous reply from exactly where it stopped. Do not repeat any of it, do not restart; output only the continuation.]" });
+    } else if (mode === "impersonate") {
+      history.push({ role: "user", content: `[Write ${userName}'s next message in this roleplay, from ${userName}'s point of view and in their voice and style so far. Output only that message, nothing from ${charName}.]` });
+    }
+    const msgs = cleanHistory(history, context);
+    const lastUser = msgs.findLast((m) => m.role === "user");
+    if (note && lastUser) lastUser.content += `\n\n[Author's note: ${note}]`;
+    messages = [{ role: "system", content: chatSystem({ character, persona, level, memories, customPrompt: M(gen.systemPrompt).trim(), lore: lore.map(M) }) }, ...msgs];
+  }
 
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -182,7 +197,7 @@ app.post("/api/chat", checkKey, async (req, res) => {
         max_tokens: num(gen.maxTokens, 50, 8000, 800),
         temperature: num(gen.temperature, 0, 2, 0.9),
         ...samplers(gen),
-        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories, customPrompt: M(gen.systemPrompt).trim(), lore: lore.map(M) }) }, ...msgs],
+        messages,
       }),
     });
     if (!ai.ok) {
@@ -191,27 +206,32 @@ app.post("/api/chat", checkKey, async (req, res) => {
       throw new Error(`NanoGPT ${ai.status}: ${clip(typeof msg === "string" ? msg : JSON.stringify(msg), 300)}`);
     }
 
-    // Read OpenAI-style SSE and forward only the visible text, skipping any <think> block.
+    // Read OpenAI-style SSE and forward only the visible text, hiding <think>/<thinking> reasoning.
     const reader = ai.body.getReader(), dec = new TextDecoder();
-    let buf = "", pending = "", inThink = false;
+    const OPEN = /<think(?:ing)?>/i, CLOSE = /<\/think(?:ing)?>/i;
+    let buf = "", pending = "", inThink = false, thought = "", sentAny = false;
+    const out = (t) => { if (t) { send({ t }); sentAny = true; } };
     const emit = (chunk) => {
       pending += chunk;
       for (;;) {
         if (inThink) {
-          const end = pending.indexOf("</think>");
-          if (end < 0) { pending = pending.slice(-8); return; }
-          pending = pending.slice(end + 8); inThink = false;
+          const m = CLOSE.exec(pending);
+          if (!m) { thought += pending.slice(0, -12); pending = pending.slice(-12); return; }
+          thought += pending.slice(0, m.index);
+          pending = pending.slice(m.index + m[0].length).replace(/^\s+/, ""); inThink = false;
         } else {
-          const start = pending.indexOf("<think>");
-          if (start < 0) {
-            const keep = pending.lastIndexOf("<"); // hold back a possible partial "<think>" tag
-            const safe = keep >= 0 && pending.length - keep < 7 ? pending.slice(0, keep) : pending;
-            if (safe) send({ t: safe });
-            pending = pending.slice(safe.length);
+          const o = OPEN.exec(pending), c = CLOSE.exec(pending);
+          if (c && (!o || c.index < o.index)) { // reasoning that started without an opening tag: drop what came before
+            send({ reset: true }); pending = pending.slice(c.index + c[0].length).replace(/^\s+/, ""); continue;
+          }
+          if (!o) {
+            const keep = pending.lastIndexOf("<"); // hold back a possible partial tag
+            const safe = keep >= 0 && pending.length - keep < 12 ? pending.slice(0, keep) : pending;
+            out(safe); pending = pending.slice(safe.length);
             return;
           }
-          if (start > 0) send({ t: pending.slice(0, start) });
-          pending = pending.slice(start + 7); inThink = true;
+          out(pending.slice(0, o.index));
+          pending = pending.slice(o.index + o[0].length); inThink = true;
         }
       }
     };
@@ -231,7 +251,8 @@ app.post("/api/chat", checkKey, async (req, res) => {
         if (piece) emit(piece);
       }
     }
-    if (pending && !inThink) send({ t: pending });
+    if (inThink) { thought += pending; if (!sentAny && thought.trim()) out(thought.trim()); } // never closed: show it rather than nothing
+    else out(pending);
     send({ done: true });
   } catch (err) {
     if (err?.name !== "AbortError") {
