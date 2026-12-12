@@ -49,27 +49,53 @@
         <button class="btn ghost" id="btn-save-settings">Save settings</button>
       </div>
       <div class="card">
-        <h2>Generation settings</h2>
-        <p class="hint">Like SillyTavern's AI Response settings. Applies to all chats.</p>
+        <h2>Generation settings & presets</h2>
+        <p class="hint">Like SillyTavern's AI Response settings. Pick a preset, tweak it, then save over it or save as a new one.</p>
+        <label>Preset<select id="g-preset"></select></label>
+        <div class="row gap wrap"><button class="btn small" id="btn-preset-save">💾 Save</button><button class="btn ghost small" id="btn-preset-new">➕ Save as new</button><button class="btn ghost small" id="btn-preset-del">🗑️ Delete</button>
+          <button class="btn ghost small" id="btn-preset-export">⬇️ Export</button><label class="btn ghost small file">⬆️ Import<input type="file" id="preset-import" accept="application/json" hidden /></label></div>
         <label>Temperature <b id="g-temp-v"></b><input type="range" id="g-temp" min="0" max="2" step="0.05" /></label>
         <label>Response length (max tokens)<input type="number" id="g-max" min="50" max="8000" step="50" /></label>
         <label>Context size (how many past messages to send)<input type="number" id="g-ctx" min="4" max="300" step="2" /></label>
-        <label>Top P (blank = model default)<input type="number" id="g-topp" min="0" max="1" step="0.01" placeholder="e.g. 0.95" /></label>
+        <details><summary>More samplers (blank = model default)</summary>
+          <div class="grid2">
+            <label>Top P<input type="number" id="g-topp" min="0" max="1" step="0.01" placeholder="0.95" /></label>
+            <label>Top K<input type="number" id="g-topk" min="0" max="500" step="1" placeholder="40" /></label>
+            <label>Min P<input type="number" id="g-minp" min="0" max="1" step="0.01" placeholder="0.05" /></label>
+            <label>Repetition penalty<input type="number" id="g-rep" min="0" max="3" step="0.01" placeholder="1.1" /></label>
+            <label>Frequency penalty<input type="number" id="g-freq" min="-2" max="2" step="0.05" placeholder="0.3" /></label>
+            <label>Presence penalty<input type="number" id="g-pres" min="-2" max="2" step="0.05" placeholder="0.3" /></label>
+          </div>
+          <p class="hint">Not every model supports every sampler; if replies start failing, clear the one you changed.</p>
+        </details>
         <label>Custom system prompt (blank = built-in prompt). Use {{char}} and {{user}}.<textarea id="g-sys" rows="5" placeholder="e.g. Write {{char}}'s next reply in a fictional roleplay with {{user}}. Be descriptive and creative; never speak for {{user}}."></textarea></label>
-        <button class="btn ghost" id="btn-save-gen">Save generation settings</button>
       </div>
       <div class="card">
         <h2>Your data</h2>
         <p class="hint">Everything is saved in this browser only. Back it up to move it to another device.</p>
         <div class="row gap"><button class="btn ghost" id="btn-export">Export backup</button><label class="btn ghost file">Import backup<input type="file" id="file-import" accept="application/json" hidden /></label></div>
+        <button class="btn ghost" id="btn-restore">Restore default characters</button>
         <button class="btn danger" id="btn-reset">Erase everything</button>
       </div>
+    </div>
+  </section>
+
+  <section id="view-lore" class="view">
+    <header class="top"><h1>Lorebooks</h1><span class="row"><label class="icon-btn file-btn" title="Import lorebook (SillyTavern World Info JSON, or a character card with a lorebook)">📥<input type="file" id="lore-import" accept=".json,.png,application/json,image/png" hidden /></label><button class="icon-btn" id="btn-new-book" title="New lorebook">＋</button></span></header>
+    <div class="scroll pad">
+      <p class="hint">Like SillyTavern's World Info: entries are added to the AI's prompt when one of their keywords comes up in the chat. <b>Global</b> books work in every chat; others only for the characters you attach them to (in the character editor).</p>
+      <div id="book-list"></div>
+      <div class="card"><h2>Lore settings</h2>
+        <label>Scan depth (how many recent messages are checked for keywords)<input type="number" id="lore-depth" min="1" max="50" /></label>
+        <label>Max lore size (characters sent per reply)<input type="number" id="lore-budget" min="500" max="30000" step="500" /></label>
+        <button class="btn ghost small" id="btn-lore-settings">Save</button></div>
     </div>
   </section>
 
   <nav id="tabs">
     <button data-tab="chats" class="active"><span>💬</span>Chats</button>
     <button data-tab="moments"><span>✨</span>Moments</button>
+    <button data-tab="lore"><span>📚</span>Lore</button>
     <button data-tab="me"><span>🙂</span>Me</button>
   </nav>
 
@@ -94,6 +120,19 @@
   <section id="screen-profile" class="screen">
     <header class="top"><button class="icon-btn" data-close>‹</button><h1 id="prof-title">Profile</h1><span></span></header>
     <div class="scroll pad" id="profile-body"></div>
+  </section>
+
+  <!-- lorebook editor -->
+  <section id="screen-book" class="screen">
+    <header class="top"><button class="icon-btn" data-close>‹</button><h1 id="book-title">Lorebook</h1><button class="icon-btn" id="btn-book-menu" title="More">⋯</button></header>
+    <div class="scroll pad">
+      <div class="card">
+        <label>Name<input id="b-name" maxlength="80" /></label>
+        <label class="row"><input type="checkbox" id="b-global" /> Global (active in every chat)</label>
+      </div>
+      <div id="entry-list"></div>
+      <button class="btn" id="btn-add-entry">＋ Add entry</button>
+    </div>
   </section>
 
   <!-- character editor -->
@@ -122,6 +161,7 @@
         <label>Writing style<select id="e-mode"><option value="chat">💬 Chat: short texting-style messages</option><option value="story">📖 Roleplay / story: narrated, novel-style</option></select></label>
         <label>Example dialogue (optional, SillyTavern format)<textarea id="e-examples" rows="4" maxlength="6000" placeholder="<START>&#10;{{user}}: Hi!&#10;{{char}}: *looks up from his phone* &quot;You again.&quot;"></textarea></label>
         <label>Extra style guidance (optional)<input id="e-style" maxlength="500" placeholder="e.g. writes in lowercase, uses lots of emoji" /></label>
+        <label>Lorebooks for this character<div id="e-books" class="check-list"></div></label>
         <label>Colour<input id="e-color" type="color" value="#f4a7b9" /></label>
         <button class="btn" type="submit">Save character</button>
       </form>

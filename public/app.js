@@ -70,7 +70,7 @@
     const have = S.characters.find((x) => x.id === c.id);
     if (!have) { if (!S.removedStarters.includes(c.id)) S.characters.push({ ...c }); return; }
     // A starter's story was rewritten: update it, and restart the chat if you hadn't replied yet.
-    if ((c.v || 1) > (have.v || 1)) {
+    if ((c.v || 1) > (have.v || 1) && !have.edited) {
       Object.assign(have, { ...c, image: have.image });
       if (!(S.chats[c.id] || []).some((m) => m.role === "user")) S.chats[c.id] = [];
     }
@@ -149,16 +149,20 @@
       const lvl = levelOf(S.xp[c.id] || 0);
       return `<div class="char-row" data-id="${c.id}">${avatar(c)}
         <div class="meta"><div class="name"><span>${esc(c.name)} <span class="lvl-pill">${LEVELS[lvl]}</span></span><small>${last ? ago(last.ts) : ""}</small></div>
-        <div class="preview">${esc(mac(last ? last.content : c.tagline || "", c).replace(/\s+/g, " "))}</div></div></div>`;
+        <div class="preview">${esc(mac(last ? last.content : c.tagline || "", c).replace(/\s+/g, " "))}</div></div>
+        <button class="icon-btn row-menu" data-menu="${c.id}" title="Edit / delete">⋯</button></div>`;
     });
     $("#chat-list").innerHTML = rows.join("") || `<div class="empty">No characters yet. Tap ＋ to create one.</div>`;
-    $$("#chat-list .char-row").forEach((r) => r.addEventListener("click", () => openChat(r.dataset.id)));
+    $$("#chat-list .char-row").forEach((r) => r.addEventListener("click", (e) => {
+      if (e.target.closest("[data-menu]")) return charMenu(r.dataset.id);
+      openChat(r.dataset.id);
+    }));
   }
   const lastTs = (c) => chatOf(c.id).at(-1)?.ts || 0;
 
   // ---------- chat screen (SillyTavern style) ----------
   let current = null, busy = false, aborter = null;
-  const gen = () => (S.settings.gen ||= { temperature: 0.9, maxTokens: 800, topP: "", context: 60, systemPrompt: "" });
+  const gen = () => { if (!S.settings.gen) applyPreset(BUILTIN_PRESETS[0]); return S.settings.gen; };
   const ensureSwipes = (m) => { if (!m.swipes) { m.swipes = [m.content]; m.sid = 0; } m.sid ||= 0; return m; };
   const timeStr = (ts) => new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const joinCont = (a, b) => (!a || /\s$/.test(a) || /^[\s.,!?;:'"’”)\]…-]/.test(b) ? a + b : a + " " + b);
@@ -329,7 +333,7 @@
     let text = "";
     try {
       const res = await api("/api/chat", {
-        ...ctx(c), mode, gen: gen(), authorsNote: (S.notes || {})[id] || "",
+        ...ctx(c), mode, gen: gen(), authorsNote: (S.notes || {})[id] || "", lore: activeLore(c, history),
         memories: (S.memories[id] || []).map((m) => `${m.title}: ${m.text}`), history,
       }, aborter.signal);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server error");
@@ -449,7 +453,7 @@
       <div class="card"><h2>About</h2><p style="white-space:pre-wrap">${esc(c.personality || "")}</p>
         <div class="prof-actions"><button class="btn ghost small" id="btn-edit">Edit</button>
         <button class="btn ghost small" id="btn-clear">Clear chat</button>
-        ${c.builtin ? "" : `<button class="btn danger small" id="btn-del">Delete character</button>`}</div></div>`;
+        <button class="btn danger small" id="btn-del">Delete character</button></div></div>`;
     $("#btn-diary").onclick = async (e) => {
       if (chatOf(id).filter((m) => m.role === "user").length < 3) return toast("Chat a little more first. They need something to write about!");
       e.target.disabled = true; e.target.textContent = "Writing…";
@@ -463,15 +467,7 @@
       modal(`<p>Clear the whole chat with ${esc(c.name)}? Bond, memory cards and diary stay.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="cc-yes">Clear</button><button class="btn ghost" data-ok>Cancel</button></div>`);
       $("#cc-yes").onclick = () => { S.chats[id] = []; save(); closeModal(); if (current === id) openChat(id); toast("Chat cleared"); };
     };
-    $("#btn-del") && ($("#btn-del").onclick = () => {
-      modal(`<p>Delete ${esc(c.name)} and everything with them? This can't be undone.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="dc-yes">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
-      $("#dc-yes").onclick = () => {
-        S.characters = S.characters.filter((x) => x.id !== id);
-        ["chats", "xp", "memories", "diaries"].forEach((k) => delete S[k][id]);
-        S.moments = S.moments.filter((m) => m.charId !== id);
-        save(); closeModal(); while (stack.length) closeScreen();
-      };
-    });
+    $("#btn-del").onclick = () => confirmDeleteChar(id);
     if (!stack.includes("screen-profile")) openScreen("screen-profile");
   }
 
@@ -486,6 +482,8 @@
     $("#e-scenario").value = c.scenario || ""; $("#e-greeting").value = c.greeting || ""; $("#e-style").value = c.style || "";
     $("#e-story").value = c.storyTitle || ""; $("#e-tags").value = (c.tags || []).join(", ");
     $("#e-mode").value = c.mode || (c.storyTitle ? "story" : "chat"); $("#e-examples").value = c.examples || "";
+    $("#e-books").innerHTML = S.lorebooks.map((b) => `<label class="row"><input type="checkbox" value="${b.id}" ${(c.lorebooks || []).includes(b.id) ? "checked" : ""} /> 📖 ${esc(b.name)}${b.global ? " (global)" : ""}</label>`).join("")
+      || `<span class="hint">No lorebooks yet: make one in the 📚 Lore tab.</span>`;
     $("#e-emoji").value = c.emoji || ""; $("#e-color").value = c.color || "#f4a7b9"; $("#e-idea").value = "";
     previewAvatar();
     if (!stack.includes("screen-edit")) openScreen("screen-edit");
@@ -526,7 +524,8 @@
     const data = {
       name: $("#e-name").value.trim(), tagline: $("#e-tagline").value.trim(), personality: $("#e-personality").value.trim(),
       scenario: $("#e-scenario").value.trim(), greeting: $("#e-greeting").value.trim(), style: $("#e-style").value.trim(),
-      mode: $("#e-mode").value, examples: $("#e-examples").value.trim(),
+      mode: $("#e-mode").value, examples: $("#e-examples").value.trim(), edited: true,
+      lorebooks: $$("#e-books input:checked").map((x) => x.value),
       storyTitle: $("#e-story").value.trim(), tags: $("#e-tags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 6),
       emoji: $("#e-emoji").value.trim(), color: $("#e-color").value, image: editImage,
     };
@@ -583,16 +582,249 @@
   function renderMe() {
     $("#p-name").value = S.persona.name || ""; $("#p-bio").value = S.persona.bio || "";
     $("#s-tts").checked = !!S.settings.tts; $("#s-key").value = S.settings.appKey || ""; $("#s-model").value = S.settings.model || "";
-    const g = gen(); $("#g-temp").value = g.temperature; $("#g-temp-v").textContent = g.temperature; $("#g-max").value = g.maxTokens;
-    $("#g-ctx").value = g.context; $("#g-topp").value = g.topP; $("#g-sys").value = g.systemPrompt;
+    renderGen();
   }
   $("#btn-save-persona").onclick = () => { S.persona = { name: $("#p-name").value.trim(), bio: $("#p-bio").value.trim() }; save(); toast("Persona saved"); };
   $("#btn-save-settings").onclick = () => { S.settings.tts = $("#s-tts").checked; S.settings.appKey = $("#s-key").value; S.settings.model = $("#s-model").value.trim(); save(); toast("Settings saved"); };
+
+
+  // ---------- presets (SillyTavern-style) ----------
+  const GEN_FIELDS = ["temperature", "maxTokens", "context", "topP", "topK", "minP", "repPen", "freqPen", "presPen", "systemPrompt"];
+  const BUILTIN_PRESETS = [
+    { id: "p-default", builtin: true, name: "Sorbet Default", temperature: 0.9, maxTokens: 800, context: 60 },
+    { id: "p-creative", builtin: true, name: "Creative", temperature: 1.15, maxTokens: 900, context: 60, topP: 0.95, freqPen: 0.3, presPen: 0.3 },
+    { id: "p-stable", builtin: true, name: "Stable & coherent", temperature: 0.7, maxTokens: 700, context: 80, topP: 0.9 },
+    { id: "p-short", builtin: true, name: "Short & snappy", temperature: 0.9, maxTokens: 250, context: 60 },
+    { id: "p-novel", builtin: true, name: "Long novel-style RP", temperature: 0.95, maxTokens: 1600, context: 100, topP: 0.95, freqPen: 0.2,
+      systemPrompt: "You are {{char}} in an ongoing, immersive fictional roleplay with {{user}}. Write {{char}}'s next reply as rich, novel-quality prose: vivid sensory detail, body language, inner tension and natural dialogue in quotes. Keep {{char}} true to their personality and the story so far, advance the plot with new events and choices, and end at a moment that invites {{user}} to act. Never write {{user}}'s actions, words or thoughts." },
+  ];
+  S.presets ||= [];
+  const allPresets = () => [...BUILTIN_PRESETS, ...S.presets];
+  const presetById = (id) => allPresets().find((p) => p.id === id);
+  const blankGen = () => Object.fromEntries(GEN_FIELDS.map((k) => [k, ""]));
+  function applyPreset(p) { S.settings.gen = { ...blankGen(), ...Object.fromEntries(GEN_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) }; S.settings.presetId = p.id; }
+  const gfield = { temperature: "#g-temp", maxTokens: "#g-max", context: "#g-ctx", topP: "#g-topp", topK: "#g-topk", minP: "#g-minp", repPen: "#g-rep", freqPen: "#g-freq", presPen: "#g-pres", systemPrompt: "#g-sys" };
+  function renderGen() {
+    const g = gen();
+    $("#g-preset").innerHTML = allPresets().map((p) => `<option value="${p.id}">${p.builtin ? "⭐ " : ""}${esc(p.name)}</option>`).join("");
+    $("#g-preset").value = S.settings.presetId || "p-default";
+    for (const [k, sel] of Object.entries(gfield)) $(sel).value = g[k] ?? "";
+    $("#g-temp-v").textContent = g.temperature;
+  }
+  function readGen() {
+    const out = {};
+    for (const [k, sel] of Object.entries(gfield)) {
+      const v = $(sel).value;
+      out[k] = k === "systemPrompt" ? v.trim() : v === "" ? "" : +v;
+    }
+    out.maxTokens ||= 800; out.context ||= 60;
+    return out;
+  }
+  // settings save themselves as you change them
+  Object.values(gfield).forEach((sel) => $(sel).addEventListener("change", () => { S.settings.gen = readGen(); save(); }));
   $("#g-temp").oninput = () => { $("#g-temp-v").textContent = $("#g-temp").value; };
-  $("#btn-save-gen").onclick = () => {
-    S.settings.gen = { temperature: +$("#g-temp").value, maxTokens: +$("#g-max").value || 800, context: +$("#g-ctx").value || 60,
-      topP: $("#g-topp").value === "" ? "" : +$("#g-topp").value, systemPrompt: $("#g-sys").value.trim() };
-    save(); toast("Generation settings saved");
+  $("#g-preset").onchange = () => { applyPreset(presetById($("#g-preset").value)); save(); renderGen(); toast("Preset loaded"); };
+  $("#btn-preset-save").onclick = () => {
+    const p = presetById($("#g-preset").value);
+    if (!p || p.builtin) return $("#btn-preset-new").click();
+    Object.assign(p, readGen()); S.settings.gen = readGen(); save(); toast(`Saved "${p.name}"`);
+  };
+  $("#btn-preset-new").onclick = () => {
+    modal(`<h2>Save preset</h2><label><input id="pn-name" maxlength="60" placeholder="Preset name" /></label><button class="btn" id="pn-ok">Save</button> <button class="btn ghost" data-ok>Cancel</button>`);
+    $("#pn-ok").onclick = () => {
+      const name = $("#pn-name").value.trim(); if (!name) return;
+      const p = { id: uid(), name, ...readGen() }; S.presets.push(p); S.settings.presetId = p.id; S.settings.gen = readGen();
+      save(); closeModal(); renderGen(); toast(`Saved "${name}"`);
+    };
+  };
+  $("#btn-preset-del").onclick = () => {
+    const p = presetById($("#g-preset").value);
+    if (!p || p.builtin) return toast("Built-in presets can't be deleted");
+    S.presets = S.presets.filter((x) => x.id !== p.id); applyPreset(BUILTIN_PRESETS[0]); save(); renderGen(); toast("Preset deleted");
+  };
+  $("#btn-preset-export").onclick = () => {
+    const p = { ...(presetById($("#g-preset").value) || {}), ...readGen() };
+    download(`${p.name || "preset"}.json`, { sorbetPreset: 1, name: p.name, ...Object.fromEntries(GEN_FIELDS.map((k) => [k, p[k]])) });
+  };
+  $("#preset-import").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      // accepts Sorbet presets and SillyTavern text-completion / chat-completion presets
+      const pick = (...ks) => { for (const k of ks) if (j[k] != null && j[k] !== "") return j[k]; return ""; };
+      const p = {
+        id: uid(), name: j.name || f.name.replace(/\.json$/i, ""),
+        temperature: pick("temperature", "temp") || 0.9, maxTokens: pick("maxTokens", "openai_max_tokens", "genamt", "max_length") || 800,
+        context: pick("context") || 60, topP: pick("topP", "top_p"), topK: pick("topK", "top_k"), minP: pick("minP", "min_p"),
+        repPen: pick("repPen", "rep_pen", "repetition_penalty"), freqPen: pick("freqPen", "freq_pen", "frequency_penalty"),
+        presPen: pick("presPen", "presence_pen", "presence_penalty"), systemPrompt: pick("systemPrompt", "system_prompt", "main_prompt") ||
+          (Array.isArray(j.prompts) ? (j.prompts.find((x) => x.identifier === "main")?.content || "") : ""),
+      };
+      S.presets.push(p); applyPreset(p); save(); renderGen(); toast(`Imported preset "${p.name}"`);
+    } catch { toast("That file isn't a preset"); }
+  };
+  function download(name, obj) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" }));
+    a.download = name.replace(/[\\/:*?"<>|]/g, "_"); a.click();
+  }
+
+  // ---------- lorebooks (SillyTavern World Info) ----------
+  S.lorebooks ||= [];
+  S.loreSettings ||= { depth: 6, budget: 8000 };
+  const bookById = (id) => S.lorebooks.find((b) => b.id === id);
+  const keyList = (k) => String(k || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+  // which lore entries apply right now: constant ones, plus any whose keyword appears in the recent chat
+  function activeLore(c, history, extra = "") {
+    const books = S.lorebooks.filter((b) => b.global || (c.lorebooks || []).includes(b.id));
+    if (!books.length) return [];
+    const text = (history.slice(-(S.loreSettings.depth || 6)).map((m) => m.content).join("\n") + "\n" + extra).toLowerCase();
+    const out = []; let used = 0;
+    for (const b of books) for (const e of b.entries) {
+      if (e.enabled === false || !e.content?.trim()) continue;
+      if (!e.constant && !keyList(e.keys).some((k) => text.includes(k))) continue;
+      if (used + e.content.length > (S.loreSettings.budget || 8000)) continue;
+      used += e.content.length; out.push(e.content.trim());
+    }
+    return out;
+  }
+
+  function renderLore() {
+    $("#lore-depth").value = S.loreSettings.depth; $("#lore-budget").value = S.loreSettings.budget;
+    $("#book-list").innerHTML = S.lorebooks.map((b) => {
+      const users = S.characters.filter((c) => (c.lorebooks || []).includes(b.id)).map((c) => c.name);
+      return `<div class="card book-row" data-id="${b.id}"><div><b>📖 ${esc(b.name)}</b><small>${b.entries.length} entries · ${b.global ? "🌍 Global" : users.length ? "for " + esc(users.join(", ")) : "not attached to anyone"}</small></div><span>›</span></div>`;
+    }).join("") || `<div class="empty">No lorebooks yet.<br>Tap ＋ to make one, or 📥 to import a SillyTavern World Info file.</div>`;
+    $$("#book-list .book-row").forEach((r) => r.onclick = () => openBook(r.dataset.id));
+  }
+  $("#btn-lore-settings").onclick = () => {
+    S.loreSettings = { depth: Math.max(1, +$("#lore-depth").value || 6), budget: Math.max(500, +$("#lore-budget").value || 8000) };
+    save(); toast("Lore settings saved");
+  };
+  $("#btn-new-book").onclick = () => {
+    const b = { id: uid(), name: "New lorebook", global: false, entries: [{ id: uid(), keys: "", content: "", enabled: true, constant: false, comment: "" }] };
+    S.lorebooks.push(b); save(); openBook(b.id);
+  };
+
+  let bookId = null;
+  function openBook(id) {
+    bookId = id; const b = bookById(id);
+    $("#book-title").textContent = b.name; $("#b-name").value = b.name; $("#b-global").checked = !!b.global;
+    renderEntries();
+    if (!stack.includes("screen-book")) openScreen("screen-book");
+  }
+  function renderEntries() {
+    const b = bookById(bookId);
+    $("#entry-list").innerHTML = b.entries.map((e, i) => `
+      <div class="card entry ${e.enabled === false ? "off" : ""}" data-i="${i}">
+        <div class="row"><input class="e-title" placeholder="Entry name (just for you)" value="${esc(e.comment || "")}" />
+          <button class="icon-btn small-icon" data-x="del" title="Delete entry">🗑️</button></div>
+        <label>Keywords (comma separated)<input class="e-keys" placeholder="Marco, driver, the car" value="${esc(e.keys || "")}" /></label>
+        <label>Content<textarea class="e-content" rows="4" placeholder="What the AI should know when this comes up…">${esc(e.content || "")}</textarea></label>
+        <div class="row gap wrap"><label class="row"><input type="checkbox" class="e-on" ${e.enabled === false ? "" : "checked"} /> Enabled</label>
+          <label class="row"><input type="checkbox" class="e-const" ${e.constant ? "checked" : ""} /> 🔵 Always on (no keyword needed)</label></div>
+      </div>`).join("") || `<p class="hint">No entries yet.</p>`;
+    $$("#entry-list .entry").forEach((el) => {
+      const e = b.entries[+el.dataset.i];
+      const upd = () => {
+        e.comment = $(".e-title", el).value; e.keys = $(".e-keys", el).value; e.content = $(".e-content", el).value;
+        e.enabled = $(".e-on", el).checked; e.constant = $(".e-const", el).checked; el.classList.toggle("off", !e.enabled); save();
+      };
+      $$("input, textarea", el).forEach((x) => x.addEventListener("change", upd));
+      $("[data-x=del]", el).onclick = () => { b.entries.splice(+el.dataset.i, 1); save(); renderEntries(); };
+    });
+  }
+  $("#b-name").addEventListener("change", () => { const b = bookById(bookId); b.name = $("#b-name").value.trim() || "Lorebook"; $("#book-title").textContent = b.name; save(); });
+  $("#b-global").addEventListener("change", () => { bookById(bookId).global = $("#b-global").checked; save(); });
+  $("#btn-add-entry").onclick = () => {
+    bookById(bookId).entries.push({ id: uid(), keys: "", content: "", enabled: true, constant: false, comment: "" });
+    save(); renderEntries(); $("#entry-list .entry:last-child .e-keys")?.focus();
+  };
+  $("#btn-book-menu").onclick = () => {
+    const b = bookById(bookId);
+    modal(`<h2>📖 ${esc(b.name)}</h2><div class="menu-list">
+      <button data-b="export">⬇️ Export <small>SillyTavern World Info format</small></button>
+      <button data-b="del">🗑️ Delete lorebook</button></div><button class="btn ghost" data-ok>Close</button>`);
+    $("[data-b=export]").onclick = () => { closeModal(); download(`${b.name}.json`, toWorldInfo(b)); };
+    $("[data-b=del]").onclick = () => {
+      modal(`<p>Delete the lorebook "${esc(b.name)}" and all ${b.entries.length} entries?</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="bd-yes">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+      $("#bd-yes").onclick = () => {
+        S.lorebooks = S.lorebooks.filter((x) => x.id !== b.id);
+        S.characters.forEach((c) => { if (c.lorebooks) c.lorebooks = c.lorebooks.filter((x) => x !== b.id); });
+        save(); closeModal(); closeScreen();
+      };
+    };
+  };
+  function toWorldInfo(b) {
+    const entries = {};
+    b.entries.forEach((e, i) => { entries[i] = { uid: i, key: keyList(e.keys).length ? e.keys.split(",").map((k) => k.trim()).filter(Boolean) : [], keysecondary: [], comment: e.comment || "", content: e.content || "", constant: !!e.constant, disable: e.enabled === false, order: 100, position: 0, selective: false }; });
+    return { name: b.name, entries };
+  }
+  // ST World Info ({entries:{...}}) or a card's character_book ({entries:[...]}) -> Sorbet lorebook
+  function fromBook(raw, name) {
+    const list = Array.isArray(raw.entries) ? raw.entries : Object.values(raw.entries || {});
+    return {
+      id: uid(), name: raw.name || name || "Imported lorebook", global: false,
+      entries: list.map((e) => ({
+        id: uid(), comment: e.comment || e.name || "",
+        keys: [...(e.key || e.keys || []), ...(e.keysecondary || e.secondary_keys || [])].join(", "),
+        content: e.content || "", constant: !!e.constant, enabled: !(e.disable || e.enabled === false),
+      })),
+    };
+  }
+  $("#lore-import").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try {
+      const isPng = /\.png$/i.test(f.name) || f.type === "image/png";
+      const raw = isPng ? pngCardData(new Uint8Array(await f.arrayBuffer())) : JSON.parse(await f.text());
+      const src = raw.entries ? raw : (raw.data || raw).character_book;
+      if (!src) throw new Error("no lorebook found in that file");
+      const b = fromBook(src, (raw.data || raw).name ? `${(raw.data || raw).name}'s lore` : f.name.replace(/\.(json|png)$/i, ""));
+      S.lorebooks.push(b); save(); renderLore(); toast(`Imported "${b.name}" (${b.entries.length} entries). Make it Global or attach it to a character.`);
+    } catch (err) { toast("Import failed: " + err.message); }
+  };
+
+  // ---------- character management ----------
+  function charMenu(id) {
+    const c = charById(id);
+    modal(`<h2>${esc(c.name)}</h2><div class="menu-list">
+      <button data-c="edit">✏️ Edit character</button>
+      <button data-c="dup">📄 Duplicate</button>
+      <button data-c="export">⬇️ Export card <small>SillyTavern JSON</small></button>
+      <button data-c="del">🗑️ Delete character</button></div><button class="btn ghost" data-ok>Close</button>`);
+    $("[data-c=edit]").onclick = () => { closeModal(); openEditor(id); };
+    $("[data-c=dup]").onclick = () => {
+      const copy = JSON.parse(JSON.stringify(c)); Object.assign(copy, { id: uid(), name: c.name + " (copy)", builtin: false, v: undefined });
+      S.characters.push(copy); save(); closeModal(); renderAll(); toast("Duplicated");
+    };
+    $("[data-c=export]").onclick = () => { closeModal(); download(`${c.name}.json`, toCard(c)); };
+    $("[data-c=del]").onclick = () => confirmDeleteChar(id);
+  }
+  function confirmDeleteChar(id) {
+    const c = charById(id);
+    modal(`<p>Delete ${esc(c.name)} and their chat, bond, memory cards and diary? This can't be undone.</p><div class="prof-actions" style="justify-content:center"><button class="btn danger" id="dc-yes">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+    $("#dc-yes").onclick = () => {
+      S.characters = S.characters.filter((x) => x.id !== id);
+      ["chats", "xp", "memories", "diaries"].forEach((k) => delete S[k][id]);
+      S.moments = S.moments.filter((m) => m.charId !== id);
+      if (STARTERS.some((x) => x.id === id) && !S.removedStarters.includes(id)) S.removedStarters.push(id);
+      save(); closeModal(); while (stack.length) closeScreen(); renderAll(); toast("Deleted");
+    };
+  }
+  function toCard(c) {
+    const book = S.lorebooks.filter((b) => (c.lorebooks || []).includes(b.id));
+    return { spec: "chara_card_v2", spec_version: "2.0", data: {
+      name: c.name, description: c.personality || "", personality: "", scenario: c.scenario || "", first_mes: c.greeting || "",
+      mes_example: c.examples || "", alternate_greetings: c.altGreetings || [], tags: c.tags || [], creator_notes: c.tagline || "",
+      system_prompt: c.cardSystem || "", creator: "Sorbet",
+      ...(book.length ? { character_book: { name: book[0].name, entries: book.flatMap((b) => b.entries).map((e, i) => ({ id: i, keys: e.keys.split(",").map((k) => k.trim()).filter(Boolean), content: e.content, enabled: e.enabled !== false, constant: !!e.constant, comment: e.comment || "" })) } } : {}),
+    } };
+  }
+  $("#btn-restore").onclick = () => {
+    S.removedStarters = [];
+    STARTERS.forEach((c) => { if (!charById(c.id)) S.characters.push({ ...c }); });
+    save(); renderAll(); toast("Default characters restored");
   };
 
   // ---------- character card import (SillyTavern / Chub: PNG with embedded data, or JSON) ----------
@@ -635,6 +867,9 @@
         tags: Array.isArray(d.tags) ? d.tags.slice(0, 6) : [],
       };
       if (isPng) c.image = await shrink(f, 320);
+      if (d.character_book?.entries && Object.keys(d.character_book.entries).length) {
+        const b = fromBook(d.character_book, `${name}'s lore`); S.lorebooks.push(b); c.lorebooks = [b.id];
+      }
       S.characters.push(c); save(); renderAll(); openChat(c.id);
       toast(`Imported ${name}${c.altGreetings.length ? ` (${c.altGreetings.length + 1} greetings: swipe the first message)` : ""}`);
     } catch (err) { toast("Import failed: " + err.message); }
@@ -655,7 +890,7 @@
     $("#rs-yes").onclick = () => { S = blank(); save(); closeModal(); renderAll(); toast("Fresh start"); };
   };
 
-  function renderAll() { renderChatList(); renderMoments(); renderMe(); }
+  function renderAll() { renderChatList(); renderMoments(); renderMe(); renderLore(); }
   renderAll();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

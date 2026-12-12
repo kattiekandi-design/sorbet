@@ -57,9 +57,10 @@ const STORY_STYLE = `- This is an interactive story, written like a romance nove
 
 const isStory = (c) => c.mode === "story" || (c.mode !== "chat" && !!c.storyTitle);
 
-function chatSystem({ character, persona, level, memories, customPrompt }) {
+function chatSystem({ character, persona, level, memories, customPrompt, lore }) {
   const lvl = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level | 0))];
   const mem = (memories || []).slice(-8).map((m) => `- ${clip(m, 300)}`).join("\n");
+  const loreText = (lore || []).slice(0, 60).map((l) => clip(l, 4000)).join("\n\n");
   const intro = customPrompt
     ? clip(customPrompt, 6000)
     : "You are playing a character in a companion chat app. Stay fully in character at all times; never mention being an AI, a model, or an app unless the character sheet says so.";
@@ -78,13 +79,25 @@ ${personaSheet(persona)}
 
 RELATIONSHIP
 Current closeness: ${lvl} (level ${level | 0} of ${LEVELS.length - 1}). Let warmth, openness and familiarity match this stage, growing naturally over time. Don't announce the level.
-${mem ? `\nSHARED MEMORIES (things that happened between you)\n${mem}\n` : ""}${howTo}`;
+${mem ? `\nSHARED MEMORIES (things that happened between you)\n${mem}\n` : ""}${loreText ? `\nWORLD INFO (lore and facts about this world; use it when relevant, don't recite it)\n${loreText}\n` : ""}${howTo}`;
 }
 
 // {{char}} / {{user}} macros (SillyTavern style)
 const macros = (s, char, user) => String(s ?? "")
   .replace(/\{\{char\}\}|<BOT>/gi, char)
   .replace(/\{\{user\}\}|<USER>/gi, user);
+// optional samplers: only sent when set, so models that don't know them aren't confused
+function samplers(g) {
+  const out = {};
+  const set = (key, v, lo, hi) => { if (v !== "" && v != null && Number.isFinite(+v)) out[key] = Math.min(hi, Math.max(lo, +v)); };
+  set("top_p", g.topP, 0, 1);
+  set("top_k", g.topK, 0, 1000);
+  set("min_p", g.minP, 0, 1);
+  set("repetition_penalty", g.repPen, 0, 3);
+  set("frequency_penalty", g.freqPen, -2, 2);
+  set("presence_penalty", g.presPen, -2, 2);
+  return out;
+}
 const num = (v, lo, hi, d) => (Number.isFinite(+v) && v !== "" && v != null ? Math.min(hi, Math.max(lo, +v)) : d);
 
 // Keep turns alternating user/assistant and starting with "user" (some models require it).
@@ -126,6 +139,7 @@ async function callAI(body) {
 // ---------- chat (streamed) ----------
 app.post("/api/chat", checkKey, async (req, res) => {
   const { level, memories, model, mode, authorsNote, gen = {} } = req.body || {};
+  const lore = Array.isArray(req.body?.lore) ? req.body.lore : [];
   let { character, persona, history } = req.body || {};
   if (!character?.name) return res.status(400).json({ error: "character missing" });
   const charName = clip(character.name, 80), userName = clip(persona?.name, 80) || "User";
@@ -167,8 +181,8 @@ app.post("/api/chat", checkKey, async (req, res) => {
         stream: true,
         max_tokens: num(gen.maxTokens, 50, 8000, 800),
         temperature: num(gen.temperature, 0, 2, 0.9),
-        ...(gen.topP !== "" && gen.topP != null ? { top_p: num(gen.topP, 0, 1, 1) } : {}),
-        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories, customPrompt: M(gen.systemPrompt).trim() }) }, ...msgs],
+        ...samplers(gen),
+        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories, customPrompt: M(gen.systemPrompt).trim(), lore: lore.map(M) }) }, ...msgs],
       }),
     });
     if (!ai.ok) {
