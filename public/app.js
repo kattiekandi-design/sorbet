@@ -5,7 +5,11 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const fmt = (s) => esc(s).replace(/\*([^*\n]+)\*/g, "<em>*$1*</em>");
+  // SillyTavern-style formatting: **bold**, *actions* in italics, "dialogue" highlighted
+  const fmt = (s) => esc(s)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
+    .replace(/(&quot;|“)([^\n]*?)(&quot;|”)/g, '<q>$1$2$3</q>');
   const ago = (ts) => {
     const m = Math.round((Date.now() - ts) / 60000);
     if (m < 1) return "just now"; if (m < 60) return m + "m";
@@ -108,11 +112,12 @@
   }));
 
   // ---------- API ----------
-  async function api(path, body) {
+  async function api(path, body, signal) {
     const res = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-app-key": S.settings.appKey || "" },
       body: JSON.stringify(body),
+      signal,
     });
     if (res.status === 401) { askPassword(); throw new Error("Password needed"); }
     return res;
@@ -130,7 +135,7 @@
     $("#pw-ok").onclick = () => { S.settings.appKey = $("#pw").value; save(); closeModal(); toast("Saved. Try again."); };
   }
   const ctx = (c) => ({
-    character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style, storyTitle: c.storyTitle, tags: c.tags },
+    character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style, storyTitle: c.storyTitle, tags: c.tags, mode: c.mode, examples: c.examples, cardSystem: c.cardSystem },
     persona: S.persona,
     level: levelOf(S.xp[c.id] || 0),
     model: S.settings.model || "",
@@ -144,20 +149,31 @@
       const lvl = levelOf(S.xp[c.id] || 0);
       return `<div class="char-row" data-id="${c.id}">${avatar(c)}
         <div class="meta"><div class="name"><span>${esc(c.name)} <span class="lvl-pill">${LEVELS[lvl]}</span></span><small>${last ? ago(last.ts) : ""}</small></div>
-        <div class="preview">${esc(last ? last.content.replace(/\s+/g, " ") : c.tagline || "")}</div></div></div>`;
+        <div class="preview">${esc(mac(last ? last.content : c.tagline || "", c).replace(/\s+/g, " "))}</div></div></div>`;
     });
     $("#chat-list").innerHTML = rows.join("") || `<div class="empty">No characters yet. Tap ＋ to create one.</div>`;
     $$("#chat-list .char-row").forEach((r) => r.addEventListener("click", () => openChat(r.dataset.id)));
   }
   const lastTs = (c) => chatOf(c.id).at(-1)?.ts || 0;
 
-  // ---------- chat screen ----------
-  let current = null, busy = false;
+  // ---------- chat screen (SillyTavern style) ----------
+  let current = null, busy = false, aborter = null;
+  const gen = () => (S.settings.gen ||= { temperature: 0.9, maxTokens: 800, topP: "", context: 60, systemPrompt: "" });
+  const ensureSwipes = (m) => { if (!m.swipes) { m.swipes = [m.content]; m.sid = 0; } m.sid ||= 0; return m; };
+  const timeStr = (ts) => new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const joinCont = (a, b) => (!a || /\s$/.test(a) || /^[\s.,!?;:'"’”)\]…-]/.test(b) ? a + b : a + " " + b);
+
+  function startChat(id) {
+    const c = charById(id);
+    const greets = [c.greeting, ...(c.altGreetings || [])].filter((g) => g && g.trim());
+    S.chats[id] = greets.length ? [{ id: uid(), role: "assistant", content: greets[0], swipes: greets, sid: 0, greeting: true, ts: Date.now() }] : [];
+    save();
+  }
   function openChat(id) {
     current = id;
     const c = charById(id);
-    if (!chatOf(id).length && c.greeting) { chatOf(id).push({ id: uid(), role: "assistant", content: c.greeting, ts: Date.now() }); save(); }
-    $("#chat-who").innerHTML = `${avatar(c, "sm")}<div><b>${esc(c.name)}</b><small>${esc(c.tagline || "")}</small></div>`;
+    if (!chatOf(id).length) startChat(id);
+    $("#chat-who").innerHTML = `${avatar(c, "sm")}<div><b>${esc(c.name)}</b><small>${esc(c.storyTitle ? "📖 " + c.storyTitle : c.tagline || "")}</small></div>`;
     renderBond(); renderMessages();
     if (!stack.includes("screen-chat")) openScreen("screen-chat");
   }
@@ -167,63 +183,155 @@
     const pct = next ? ((xp - XP_AT[l]) / (next - XP_AT[l])) * 100 : 100;
     $("#chat-bond").innerHTML = `💗 <b>${LEVELS[l]}</b><div class="bar"><i style="width:${pct}%"></i></div><small>${next ? `${next - xp} to ${LEVELS[l + 1]}` : "Max bond"}</small>`;
   }
-  function renderMessages() {
-    const msgs = chatOf(current);
-    const box = $("#messages");
-    box.innerHTML = msgs.map((m, i) => {
-      const isLast = i === msgs.length - 1;
-      let html = `<div class="msg ${m.role}" data-mid="${m.id}">${fmt(m.content)}</div>`;
-      if (isLast && m.role === "assistant" && msgs.length > 1) html += `<div class="msg-actions"><button data-act="regen">↻ Regenerate</button><button data-act="speak">🔊</button></div>`;
-      return html;
-    }).join("");
-    box.scrollTop = box.scrollHeight;
-    $$("[data-act=regen]", box).forEach((b) => b.onclick = regenerate);
-    $$("[data-act=speak]", box).forEach((b) => b.onclick = () => speak(msgs.at(-1).content, true));
-    $$(".msg", box).forEach((el) => el.addEventListener("contextmenu", (e) => { e.preventDefault(); msgMenu(el.dataset.mid); }));
-    $$(".msg", box).forEach((el) => { let t; el.addEventListener("touchstart", () => t = setTimeout(() => msgMenu(el.dataset.mid), 550), { passive: true }); el.addEventListener("touchend", () => clearTimeout(t)); });
+  // {{char}} / {{user}} shown with real names, like SillyTavern
+  const mac = (t, c) => String(t ?? "").replace(/\{\{char\}\}|<BOT>/gi, c?.name || "").replace(/\{\{user\}\}|<USER>/gi, S.persona.name || "You");
+  const userWho = () => ({ name: S.persona.name || "You", emoji: "🙂", color: "#7a8a9a", image: S.persona.image });
+
+  function mesHTML(m, i, c, isLast) {
+    const who = m.role === "user" ? userWho() : c;
+    const swipeable = isLast && m.role === "assistant";
+    const n = m.swipes?.length || 1, sid = m.sid || 0;
+    return `<div class="mes ${m.role}" data-i="${i}">
+      <div class="mes-side">${avatar(who, "sm")}<small>#${i}</small></div>
+      <div class="mes-main">
+        <div class="mes-head"><b>${esc(who.name)}</b><small>${m.ts ? timeStr(m.ts) : ""}</small>
+          <span class="mes-btns"><button data-a="edit" title="Edit">✏️</button><button data-a="copy" title="Copy">📋</button><button data-a="del" title="Delete">🗑️</button></span></div>
+        <div class="mes-text">${fmt(mac(m.content, c))}</div>
+        ${swipeable ? `<div class="swipes"><button data-a="left" ${sid > 0 ? "" : "disabled"} title="Previous swipe">‹</button><span>${sid + 1}/${n}</span><button data-a="right" title="Next swipe / new reply">›</button></div>` : ""}
+      </div></div>`;
   }
-  function msgMenu(mid) {
-    modal(`<p>Message options</p><div class="prof-actions" style="justify-content:center">
-      <button class="btn ghost" id="mm-copy">Copy</button><button class="btn danger" id="mm-del">Delete</button><button class="btn ghost" data-ok>Cancel</button></div>`);
-    const m = chatOf(current).find((x) => x.id === mid);
-    $("#mm-copy").onclick = () => { navigator.clipboard?.writeText(m?.content || ""); closeModal(); toast("Copied"); };
-    $("#mm-del").onclick = () => { S.chats[current] = chatOf(current).filter((x) => x.id !== mid); save(); closeModal(); renderMessages(); };
+  function renderMessages() {
+    const c = charById(current), msgs = chatOf(current), box = $("#messages");
+    box.innerHTML = msgs.map((m, i) => mesHTML(m, i, c, i === msgs.length - 1)).join("") ||
+      `<div class="empty">Start the conversation. Type something below, or use ☰ → Impersonate.</div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+  const lastMesText = () => $("#messages .mes:last-of-type .mes-text");
+
+  // message buttons (one listener for all messages)
+  $("#messages").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const el = b.closest(".mes"), i = +el.dataset.i, msgs = chatOf(current), m = msgs[i];
+    const a = b.dataset.a;
+    if (a === "copy") { navigator.clipboard?.writeText(m.content); toast("Copied"); }
+    if (a === "del") {
+      if (busy) return;
+      msgs.splice(i, 1); save(); renderMessages();
+    }
+    if (a === "edit") editMessage(el, m);
+    if (a === "left") swipe(-1);
+    if (a === "right") swipe(1);
+  });
+  function editMessage(el, m) {
+    if (busy) return;
+    const t = $(".mes-text", el);
+    t.innerHTML = `<textarea class="mes-edit"></textarea><div class="edit-btns"><button class="btn small" data-e="ok">✔ Save</button><button class="btn ghost small" data-e="no">✖ Cancel</button></div>`;
+    const ta = $("textarea", t); ta.value = m.content; ta.style.height = Math.min(400, ta.scrollHeight + 4) + "px"; ta.focus();
+    $("[data-e=ok]", t).onclick = (e) => {
+      e.stopPropagation();
+      m.content = ta.value; if (m.swipes) m.swipes[m.sid || 0] = ta.value;
+      save(); renderMessages();
+    };
+    $("[data-e=no]", t).onclick = (e) => { e.stopPropagation(); renderMessages(); };
   }
 
+  // swipes: arrows, or drag the last reply left/right with a finger
+  async function swipe(dir) {
+    if (busy) return;
+    const msgs = chatOf(current), m = msgs.at(-1);
+    if (!m || m.role !== "assistant") return;
+    ensureSwipes(m);
+    if (dir < 0) { if (m.sid > 0) { m.sid--; m.content = m.swipes[m.sid]; save(); renderMessages(); } return; }
+    if (m.sid < m.swipes.length - 1) { m.sid++; m.content = m.swipes[m.sid]; save(); renderMessages(); return; }
+    if (m.greeting) return toast("That's the last greeting. Reply to start the story!");
+    // past the last swipe: generate a new one
+    const id = current, t = lastMesText();
+    t.innerHTML = ""; t.classList.add("typing");
+    $("#messages .mes:last-of-type .swipes span").textContent = `${m.swipes.length + 1}/${m.swipes.length + 1}`;
+    const text = await generate2({ mode: "normal", history: plainHistory(id).slice(0, -1), onText: (x) => { t.classList.remove("typing"); t.innerHTML = fmt(x); } });
+    if (text) { m.swipes.push(text); m.sid = m.swipes.length - 1; m.content = text; m.ts = Date.now(); save(); if (S.settings.tts) speak(text); }
+    if (current === id) renderMessages();
+  }
+  let touchX = null, touchY = null;
+  $("#messages").addEventListener("touchstart", (e) => {
+    const el = e.target.closest(".mes.assistant");
+    touchX = el && el === $("#messages .mes:last-of-type") && !e.target.closest("textarea") ? e.touches[0].clientX : null;
+    touchY = e.touches[0].clientY;
+  }, { passive: true });
+  $("#messages").addEventListener("touchend", (e) => {
+    if (touchX == null) return;
+    const dx = e.changedTouches[0].clientX - touchX, dy = e.changedTouches[0].clientY - touchY;
+    touchX = null;
+    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) swipe(dx < 0 ? 1 : -1);
+  });
+
+  // composer
   const input = $("#input");
-  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; });
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); send(); } });
   $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  function setBusy(on) {
+    busy = on;
+    const b = $("#btn-send");
+    b.textContent = on ? "■" : "➤"; b.title = on ? "Stop" : "Send"; b.classList.toggle("stop", on);
+  }
 
   async function send() {
+    if (busy) { aborter?.abort(); return; }
     const text = input.value.trim();
-    if (!text || busy) return;
-    input.value = ""; input.style.height = "auto";
-    chatOf(current).push({ id: uid(), role: "user", content: text, ts: Date.now() });
+    const msgs = chatOf(current);
+    if (text) {
+      msgs.push({ id: uid(), role: "user", content: text, ts: Date.now() });
+      input.value = ""; input.style.height = "auto";
+    } else if (msgs.at(-1)?.role !== "user") return; // empty send: like ST, only replies if it's the AI's turn
     const before = levelOf(S.xp[current] || 0);
-    S.xp[current] = (S.xp[current] || 0) + 1;
+    if (text) S.xp[current] = (S.xp[current] || 0) + 1;
     save(); renderMessages(); renderBond();
-    const ok = await reply();
+    const ok = await newReply();
     const after = levelOf(S.xp[current] || 0);
     if (ok && after > before) levelUp(current, after);
   }
-
-  async function regenerate() {
+  async function newReply() {
+    const id = current, c = charById(id), box = $("#messages");
+    $(".empty", box)?.remove();
+    const m = { id: uid(), role: "assistant", content: "", swipes: [""], sid: 0, ts: Date.now() };
+    box.insertAdjacentHTML("beforeend", mesHTML(m, chatOf(id).length, c, false));
+    const t = lastMesText(); t.classList.add("typing"); box.scrollTop = box.scrollHeight;
+    const text = await generate2({ mode: "normal", history: plainHistory(id), onText: (x) => { t.classList.remove("typing"); t.innerHTML = fmt(x); if (current === id) box.scrollTop = box.scrollHeight; } });
+    if (text) { m.content = text; m.swipes = [text]; chatOf(id).push(m); save(); if (S.settings.tts) speak(text); }
+    if (current === id) renderMessages();
+    return !!text;
+  }
+  async function continueLast() {
     if (busy) return;
-    const msgs = chatOf(current);
-    if (msgs.at(-1)?.role === "assistant") msgs.pop();
-    save(); renderMessages(); reply();
+    const id = current, m = chatOf(id).at(-1);
+    if (!m || m.role !== "assistant") return toast("The last message isn't from the character, so there's nothing to continue. Send a message instead.");
+    ensureSwipes(m);
+    const base = m.content, t = lastMesText(), box = $("#messages");
+    const text = await generate2({ mode: "continue", history: plainHistory(id), onText: (x) => { t.innerHTML = fmt(joinCont(base, x)); box.scrollTop = box.scrollHeight; } });
+    if (text) { m.content = joinCont(base, text); m.swipes[m.sid] = m.content; save(); }
+    if (current === id) renderMessages();
+  }
+  async function impersonate() {
+    if (busy) return;
+    const prev = input.value;
+    input.value = ""; input.placeholder = "Writing as you…";
+    const text = await generate2({ mode: "impersonate", history: plainHistory(current), onText: (x) => { input.value = x; input.dispatchEvent(new Event("input")); } });
+    input.placeholder = "Message…";
+    if (!text) input.value = prev;
+    input.focus();
   }
 
-  async function reply() {
+  // streams a reply from the server; returns the text (partial text is kept if you press Stop)
+  async function generate2({ mode, history, onText }) {
     const c = charById(current), id = current;
-    busy = true; $("#btn-send").disabled = true;
-    const box = $("#messages");
-    const bubble = document.createElement("div");
-    bubble.className = "msg assistant typing"; box.appendChild(bubble); box.scrollTop = box.scrollHeight;
-    let text = "", ok = false;
+    setBusy(true); aborter = new AbortController();
+    let text = "";
     try {
-      const res = await api("/api/chat", { ...ctx(c), memories: (S.memories[id] || []).map((m) => `${m.title}: ${m.text}`), history: plainHistory(id) });
+      const res = await api("/api/chat", {
+        ...ctx(c), mode, gen: gen(), authorsNote: (S.notes || {})[id] || "",
+        memories: (S.memories[id] || []).map((m) => `${m.title}: ${m.text}`), history,
+      }, aborter.signal);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server error");
       const reader = res.body.getReader(), dec = new TextDecoder();
       let buf = "";
@@ -236,22 +344,50 @@
           const line = buf.slice(0, i).replace(/^data: /, ""); buf = buf.slice(i + 2);
           if (!line) continue;
           const ev = JSON.parse(line);
-          if (ev.t) { text += ev.t; bubble.classList.remove("typing"); bubble.innerHTML = fmt(text); if (current === id) box.scrollTop = box.scrollHeight; }
           if (ev.error) throw new Error(ev.error);
-          if (ev.refusal && !text) text = "*looks away, not sure how to answer that*";
+          if (ev.t) { text += ev.t; onText(mode === "continue" ? text : text.trimStart()); }
         }
       }
-      if (text.trim()) {
-        chatOf(id).push({ id: uid(), role: "assistant", content: text.trim(), ts: Date.now() });
-        save(); ok = true;
-        if (S.settings.tts) speak(text);
-      }
     } catch (err) {
-      toast(err.message || "Couldn't reach the server");
+      if (err.name !== "AbortError") toast(err.message || "Couldn't reach the server");
     }
-    busy = false; $("#btn-send").disabled = false;
-    if (current === id) renderMessages();
-    return ok;
+    setBusy(false); aborter = null;
+    return mode === "continue" ? text.trimEnd() : text.trim();
+  }
+
+  // ☰ chat menu
+  $("#btn-menu").addEventListener("click", () => {
+    if (busy) return toast("Wait for the reply to finish (or press ■ to stop it).");
+    modal(`<h2>☰ Chat options</h2><div class="menu-list">
+      <button data-m="regen">🔄 Regenerate <small>new version of the last reply (new swipe)</small></button>
+      <button data-m="cont">➡️ Continue <small>make the last reply longer</small></button>
+      <button data-m="imp">🎭 Impersonate <small>AI writes your next message for you</small></button>
+      <button data-m="note">📝 Author's Note <small>${(S.notes || {})[current] ? "on" : "off"}: steer the story</small></button>
+      <button data-m="new">🆕 Start new chat <small>bond and memories stay</small></button>
+      <button data-m="prof">👤 Character profile</button>
+      </div><button class="btn ghost" data-ok>Close</button>`);
+    $$("#modal-box [data-m]").forEach((b) => b.onclick = () => {
+      const k = b.dataset.m; closeModal();
+      if (k === "regen") { const m = chatOf(current).at(-1); if (m?.role === "assistant" && !m.greeting) { ensureSwipes(m); m.sid = m.swipes.length - 1; swipe(1); } else send(); }
+      if (k === "cont") continueLast();
+      if (k === "imp") impersonate();
+      if (k === "note") authorsNote();
+      if (k === "new") confirmNewChat();
+      if (k === "prof") openProfile(current);
+    });
+  });
+  function authorsNote() {
+    S.notes ||= {};
+    modal(`<h2>📝 Author's Note</h2><p class="hint">Hidden instructions added near the end of every request for this chat, e.g. "Sebastian is jealous today" or "Write slow, sensory scenes". Leave empty to turn off.</p>
+      <label><textarea id="an-text" rows="5"></textarea></label><button class="btn" id="an-ok">Save</button> <button class="btn ghost" data-ok>Cancel</button>`);
+    $("#an-text").value = S.notes[current] || "";
+    $("#an-ok").onclick = () => { S.notes[current] = $("#an-text").value.trim(); save(); closeModal(); toast(S.notes[current] ? "Author's note on" : "Author's note off"); };
+  }
+  function confirmNewChat() {
+    const c = charById(current);
+    modal(`<p>Start a new chat with ${esc(c.name)}? The current chat will be erased (export a backup first if you want to keep it). Bond and memory cards stay.</p>
+      <div class="prof-actions" style="justify-content:center"><button class="btn danger" id="nc-yes">Start new chat</button><button class="btn ghost" data-ok>Cancel</button></div>`);
+    $("#nc-yes").onclick = () => { startChat(current); closeModal(); renderMessages(); };
   }
 
   async function levelUp(id, level) {
@@ -301,7 +437,7 @@
     $("#profile-body").innerHTML = `
       <div class="prof-head">${avatar(c, "big")}<h2>${esc(c.name)}</h2><p>${esc(c.tagline || "")}</p>
         ${c.tags?.length ? `<div class="tag-row">${c.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}</div>
-      ${c.storyTitle ? `<div class="card"><h2>📖 ${esc(c.storyTitle)}</h2><p class="hint">Story opening</p><p style="white-space:pre-wrap">${fmt(c.greeting || "")}</p></div>` : ""}
+      ${c.storyTitle ? `<div class="card"><h2>📖 ${esc(c.storyTitle)}</h2><p class="hint">Story opening</p><p style="white-space:pre-wrap">${fmt(mac(c.greeting || "", c))}</p></div>` : ""}
       <div class="card"><h2>Bond</h2><p class="hint">${xp} messages together</p>
         <div class="stage-list">${LEVELS.map((n, i) => `<span class="stage ${i <= l ? "on" : ""}">${n}</span>`).join("")}</div></div>
       <div class="card"><h2>Memory cards</h2>
@@ -349,6 +485,7 @@
     $("#e-name").value = c.name || ""; $("#e-tagline").value = c.tagline || ""; $("#e-personality").value = c.personality || "";
     $("#e-scenario").value = c.scenario || ""; $("#e-greeting").value = c.greeting || ""; $("#e-style").value = c.style || "";
     $("#e-story").value = c.storyTitle || ""; $("#e-tags").value = (c.tags || []).join(", ");
+    $("#e-mode").value = c.mode || (c.storyTitle ? "story" : "chat"); $("#e-examples").value = c.examples || "";
     $("#e-emoji").value = c.emoji || ""; $("#e-color").value = c.color || "#f4a7b9"; $("#e-idea").value = "";
     previewAvatar();
     if (!stack.includes("screen-edit")) openScreen("screen-edit");
@@ -378,7 +515,7 @@
     try {
       const { data } = await generate({ kind: "character", idea: $("#e-idea").value, model: S.settings.model || "" });
       $("#e-name").value = data.name; $("#e-tagline").value = data.tagline; $("#e-personality").value = data.personality;
-      $("#e-story").value = data.storyTitle || ""; $("#e-tags").value = Array.isArray(data.tags) ? data.tags.join(", ") : data.tags || "";
+      $("#e-story").value = data.storyTitle || ""; if (data.storyTitle) $("#e-mode").value = "story"; $("#e-tags").value = Array.isArray(data.tags) ? data.tags.join(", ") : data.tags || "";
       $("#e-scenario").value = data.scenario; $("#e-greeting").value = data.greeting; $("#e-emoji").value = data.emoji;
       previewAvatar(); toast("Drafted! Tweak anything, then save.");
     } catch (err) { toast(err.message); }
@@ -389,6 +526,7 @@
     const data = {
       name: $("#e-name").value.trim(), tagline: $("#e-tagline").value.trim(), personality: $("#e-personality").value.trim(),
       scenario: $("#e-scenario").value.trim(), greeting: $("#e-greeting").value.trim(), style: $("#e-style").value.trim(),
+      mode: $("#e-mode").value, examples: $("#e-examples").value.trim(),
       storyTitle: $("#e-story").value.trim(), tags: $("#e-tags").value.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 6),
       emoji: $("#e-emoji").value.trim(), color: $("#e-color").value, image: editImage,
     };
@@ -445,9 +583,63 @@
   function renderMe() {
     $("#p-name").value = S.persona.name || ""; $("#p-bio").value = S.persona.bio || "";
     $("#s-tts").checked = !!S.settings.tts; $("#s-key").value = S.settings.appKey || ""; $("#s-model").value = S.settings.model || "";
+    const g = gen(); $("#g-temp").value = g.temperature; $("#g-temp-v").textContent = g.temperature; $("#g-max").value = g.maxTokens;
+    $("#g-ctx").value = g.context; $("#g-topp").value = g.topP; $("#g-sys").value = g.systemPrompt;
   }
   $("#btn-save-persona").onclick = () => { S.persona = { name: $("#p-name").value.trim(), bio: $("#p-bio").value.trim() }; save(); toast("Persona saved"); };
   $("#btn-save-settings").onclick = () => { S.settings.tts = $("#s-tts").checked; S.settings.appKey = $("#s-key").value; S.settings.model = $("#s-model").value.trim(); save(); toast("Settings saved"); };
+  $("#g-temp").oninput = () => { $("#g-temp-v").textContent = $("#g-temp").value; };
+  $("#btn-save-gen").onclick = () => {
+    S.settings.gen = { temperature: +$("#g-temp").value, maxTokens: +$("#g-max").value || 800, context: +$("#g-ctx").value || 60,
+      topP: $("#g-topp").value === "" ? "" : +$("#g-topp").value, systemPrompt: $("#g-sys").value.trim() };
+    save(); toast("Generation settings saved");
+  };
+
+  // ---------- character card import (SillyTavern / Chub: PNG with embedded data, or JSON) ----------
+  function pngCardData(bytes) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const latin = (a) => new TextDecoder("latin1").decode(a);
+    if (latin(bytes.slice(1, 4)) !== "PNG") throw new Error("That isn't a PNG file");
+    const found = {};
+    for (let p = 8; p + 8 <= bytes.length;) {
+      const len = dv.getUint32(p), type = latin(bytes.slice(p + 4, p + 8));
+      if (type === "tEXt") {
+        const chunk = bytes.slice(p + 8, p + 8 + len), z = chunk.indexOf(0);
+        found[latin(chunk.slice(0, z)).toLowerCase()] = latin(chunk.slice(z + 1));
+      }
+      if (type === "IEND") break;
+      p += 12 + len;
+    }
+    const b64 = found.ccv3 || found.chara;
+    if (!b64) throw new Error("This PNG has no character card data inside");
+    const bin = atob(b64.trim());
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+  }
+  $("#card-import").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try {
+      const isPng = /\.png$/i.test(f.name) || f.type === "image/png";
+      const raw = isPng ? pngCardData(new Uint8Array(await f.arrayBuffer())) : JSON.parse(await f.text());
+      const d = raw.data || raw;
+      const name = d.name || d.char_name;
+      if (!name) throw new Error("Couldn't find a character in that file");
+      const c = {
+        id: uid(), name, mode: "story", emoji: "🎴", color: "#6f86d6",
+        tagline: String(d.creator_notes || d.description || "").replace(/\s+/g, " ").slice(0, 110),
+        personality: [d.description, d.personality && `Personality: ${d.personality}`].filter(Boolean).join("\n\n"),
+        scenario: d.scenario || d.world_scenario || "",
+        greeting: d.first_mes || d.char_greeting || "",
+        altGreetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings.filter(Boolean) : [],
+        examples: d.mes_example || d.example_dialogue || "",
+        cardSystem: [d.system_prompt, d.post_history_instructions].filter(Boolean).join("\n"),
+        tags: Array.isArray(d.tags) ? d.tags.slice(0, 6) : [],
+      };
+      if (isPng) c.image = await shrink(f, 320);
+      S.characters.push(c); save(); renderAll(); openChat(c.id);
+      toast(`Imported ${name}${c.altGreetings.length ? ` (${c.altGreetings.length + 1} greetings: swipe the first message)` : ""}`);
+    } catch (err) { toast("Import failed: " + err.message); }
+  });
+
   $("#btn-export").onclick = () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));

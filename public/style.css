@@ -159,3 +159,36 @@ label input:focus, label textarea:focus { border-color: var(--accent); }
 
 .tag-row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
 .tag { font-size: 12px; padding: 3px 12px; border-radius: 99px; border: 1.5px solid var(--accent); color: var(--accent); font-weight: 700; }
+
+/* ---------- SillyTavern-style chat ---------- */
+#messages { padding: 4px 0 12px; gap: 0; }
+.mes { display: flex; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); }
+.mes.user { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.mes-side { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
+.mes-side .avatar.sm { width: 44px; height: 44px; font-size: 22px; border-radius: 12px; }
+.mes-side small { font-size: 10px; color: var(--muted); }
+.mes-main { flex: 1; min-width: 0; }
+.mes-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+.mes-head b { color: var(--ink); }
+.mes-head small { color: var(--muted); font-size: 11px; }
+.mes-btns { margin-left: auto; display: flex; gap: 2px; opacity: .45; }
+.mes-btns button { border: 0; background: none; cursor: pointer; font-size: 14px; padding: 2px 4px; }
+.mes:hover .mes-btns { opacity: 1; }
+.mes-text { white-space: pre-wrap; word-wrap: break-word; line-height: 1.55; }
+.mes-text em { color: var(--muted); font-style: italic; }
+.mes-text q { color: #e8a26b; quotes: none; }
+.mes-text strong { color: var(--ink); }
+.mes-text.typing::after { content: "●●●"; letter-spacing: 3px; color: var(--muted); animation: blink 1s infinite; }
+.mes-edit { width: 100%; min-height: 120px; padding: 10px; border-radius: 10px; border: 1px solid var(--accent); background: var(--bg); color: var(--ink); font: inherit; resize: vertical; }
+.edit-btns { display: flex; gap: 8px; margin-top: 6px; white-space: normal; }
+.swipes { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 6px; color: var(--muted); font-size: 13px; }
+.swipes button { border: 0; background: var(--panel); color: var(--ink); width: 34px; height: 30px; border-radius: 8px; font-size: 20px; line-height: 1; cursor: pointer; box-shadow: var(--shadow); }
+.swipes button:disabled { opacity: .3; }
+.send.stop { background: #c0475d; }
+.menu-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 14px; text-align: left; }
+.menu-list button { border: 0; background: var(--bg); padding: 10px 12px; border-radius: 12px; cursor: pointer; font-weight: 700; text-align: left; }
+.menu-list small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+.file-btn { display: inline-grid; place-items: center; margin: 0; }
+label select { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); }
+label input[type=range] { width: 100%; margin-top: 6px; accent-color: var(--accent); }
+.modal-box textarea { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }

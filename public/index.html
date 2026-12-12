@@ -14,7 +14,7 @@
 <div id="app">
   <!-- main tabs -->
   <section id="view-chats" class="view active">
-    <header class="top"><h1>Sorbet</h1><button class="icon-btn" id="btn-new-char" title="Create character">＋</button></header>
+    <header class="top"><h1>Sorbet</h1><span class="row"><label class="icon-btn file-btn" title="Import character card (SillyTavern / Chub PNG or JSON)">📥<input type="file" id="card-import" accept=".png,.json,image/png,application/json" hidden /></label><button class="icon-btn" id="btn-new-char" title="Create character">＋</button></span></header>
     <div class="scroll" id="chat-list"></div>
   </section>
 
@@ -49,6 +49,16 @@
         <button class="btn ghost" id="btn-save-settings">Save settings</button>
       </div>
       <div class="card">
+        <h2>Generation settings</h2>
+        <p class="hint">Like SillyTavern's AI Response settings. Applies to all chats.</p>
+        <label>Temperature <b id="g-temp-v"></b><input type="range" id="g-temp" min="0" max="2" step="0.05" /></label>
+        <label>Response length (max tokens)<input type="number" id="g-max" min="50" max="8000" step="50" /></label>
+        <label>Context size (how many past messages to send)<input type="number" id="g-ctx" min="4" max="300" step="2" /></label>
+        <label>Top P (blank = model default)<input type="number" id="g-topp" min="0" max="1" step="0.01" placeholder="e.g. 0.95" /></label>
+        <label>Custom system prompt (blank = built-in prompt). Use {{char}} and {{user}}.<textarea id="g-sys" rows="5" placeholder="e.g. Write {{char}}'s next reply in a fictional roleplay with {{user}}. Be descriptive and creative; never speak for {{user}}."></textarea></label>
+        <button class="btn ghost" id="btn-save-gen">Save generation settings</button>
+      </div>
+      <div class="card">
         <h2>Your data</h2>
         <p class="hint">Everything is saved in this browser only. Back it up to move it to another device.</p>
         <div class="row gap"><button class="btn ghost" id="btn-export">Export backup</button><label class="btn ghost file">Import backup<input type="file" id="file-import" accept="application/json" hidden /></label></div>
@@ -73,6 +83,7 @@
     <div class="bond" id="chat-bond"></div>
     <div class="scroll" id="messages"></div>
     <form id="composer">
+      <button type="button" class="icon-btn" id="btn-menu" title="Chat options">☰</button>
       <button type="button" class="icon-btn" id="btn-mic" title="Voice input">🎤</button>
       <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
       <button class="send" id="btn-send" title="Send">➤</button>
@@ -108,6 +119,8 @@
         <label>Personality & background<textarea id="e-personality" rows="7" maxlength="4000" placeholder="Looks, personality, history, quirks, how they talk…"></textarea></label>
         <label>Scenario<textarea id="e-scenario" rows="3" maxlength="2000" placeholder="Where and how you two meet"></textarea></label>
         <label>First message<textarea id="e-greeting" rows="3" maxlength="2000" placeholder="*waves* Hey, you're new here! (For a story: write the opening scene, narrating what 'you' see)"></textarea></label>
+        <label>Writing style<select id="e-mode"><option value="chat">💬 Chat: short texting-style messages</option><option value="story">📖 Roleplay / story: narrated, novel-style</option></select></label>
+        <label>Example dialogue (optional, SillyTavern format)<textarea id="e-examples" rows="4" maxlength="6000" placeholder="<START>&#10;{{user}}: Hi!&#10;{{char}}: *looks up from his phone* &quot;You again.&quot;"></textarea></label>
         <label>Extra style guidance (optional)<input id="e-style" maxlength="500" placeholder="e.g. writes in lowercase, uses lots of emoji" /></label>
         <label>Colour<input id="e-color" type="color" value="#f4a7b9" /></label>
         <button class="btn" type="submit">Save character</button>

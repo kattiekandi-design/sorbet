@@ -3,6 +3,8 @@
 An AI character-companion chat app (in the spirit of Mochichat), powered by NanoGPT (any model they offer).
 
 **Features**
+- SillyTavern-style chat: swipes (‹ › or swipe with a finger), edit/copy/delete any message, Continue, Impersonate, Stop, Author's Note, generation settings (temperature, length, context, top P, custom system prompt), `{{char}}`/`{{user}}` macros
+- Import SillyTavern / Chub character cards (PNG or JSON, V2/V3), with alternate greetings as swipes
 - Chat with characters: streaming replies, *actions in asterisks*, regenerate, long-press/right-click to copy or delete a message
 - 3 original starter characters, plus **create your own** (or "Create with AI" from a one-line idea), with emoji or uploaded picture
 - **Your persona**: name and bio the characters know about you

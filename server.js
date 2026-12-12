@@ -32,11 +32,13 @@ function characterSheet(c) {
   return [
     `Name: ${clip(c.name, 80)}`,
     c.tagline && `Tagline: ${clip(c.tagline, 200)}`,
-    c.personality && `Personality & background:\n${clip(c.personality, 4000)}`,
-    c.scenario && `Scenario / setting:\n${clip(c.scenario, 2000)}`,
+    c.personality && `Personality & background:\n${clip(c.personality, 12000)}`,
+    c.scenario && `Scenario / setting:\n${clip(c.scenario, 3000)}`,
     c.storyTitle && `Story title: ${clip(c.storyTitle, 150)}`,
     c.tags?.length && `Genre tags: ${c.tags.slice(0, 8).map((t) => clip(t, 30)).join(", ")}`,
     c.style && `Style guidance: ${clip(c.style, 1000)}`,
+    c.cardSystem && `Extra instructions from the character card:\n${clip(c.cardSystem, 3000)}`,
+    c.examples && `Example dialogue (a reference for voice and style only, not events that happened):\n${clip(c.examples, 4000)}`,
   ].filter(Boolean).join("\n");
 }
 
@@ -53,10 +55,20 @@ const STORY_STYLE = `- This is an interactive story, written like a romance nove
 - Show the character's inner tension through small details (a glance, a pause, his scent, his hands) rather than stating feelings outright. Build slowly; let tension and chemistry grow over time.
 - Move the plot forward: introduce small events, complications and choices, and end each reply at a moment that invites the user to act.`;
 
-function chatSystem({ character, persona, level, memories }) {
+const isStory = (c) => c.mode === "story" || (c.mode !== "chat" && !!c.storyTitle);
+
+function chatSystem({ character, persona, level, memories, customPrompt }) {
   const lvl = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level | 0))];
   const mem = (memories || []).slice(-8).map((m) => `- ${clip(m, 300)}`).join("\n");
-  return `You are playing a character in a companion chat app. Stay fully in character at all times; never mention being an AI, a model, or an app unless the character sheet says so.
+  const intro = customPrompt
+    ? clip(customPrompt, 6000)
+    : "You are playing a character in a companion chat app. Stay fully in character at all times; never mention being an AI, a model, or an app unless the character sheet says so.";
+  const howTo = customPrompt ? "" : `
+HOW TO WRITE
+${isStory(character) ? STORY_STYLE : CHAT_STYLE}
+- Never write the user's actions, thoughts, feelings or lines for them: stop and leave room for them to respond.
+- Keep it in a PG-13 range.`;
+  return `${intro}
 
 CHARACTER
 ${characterSheet(character)}
@@ -66,17 +78,19 @@ ${personaSheet(persona)}
 
 RELATIONSHIP
 Current closeness: ${lvl} (level ${level | 0} of ${LEVELS.length - 1}). Let warmth, openness and familiarity match this stage, growing naturally over time. Don't announce the level.
-${mem ? `\nSHARED MEMORIES (things that happened between you)\n${mem}\n` : ""}
-HOW TO WRITE
-${character.storyTitle ? STORY_STYLE : CHAT_STYLE}
-- Never write the user's actions, thoughts, feelings or lines for them: stop and leave room for them to respond.
-- Keep it in a PG-13 range.`;
+${mem ? `\nSHARED MEMORIES (things that happened between you)\n${mem}\n` : ""}${howTo}`;
 }
 
+// {{char}} / {{user}} macros (SillyTavern style)
+const macros = (s, char, user) => String(s ?? "")
+  .replace(/\{\{char\}\}|<BOT>/gi, char)
+  .replace(/\{\{user\}\}|<USER>/gi, user);
+const num = (v, lo, hi, d) => (Number.isFinite(+v) && v !== "" && v != null ? Math.min(hi, Math.max(lo, +v)) : d);
+
 // Keep turns alternating user/assistant and starting with "user" (some models require it).
-function cleanHistory(history) {
+function cleanHistory(history, keep = 60) {
   const out = [];
-  for (const m of (history || []).slice(-60)) {
+  for (const m of (history || []).slice(-keep)) {
     const role = m.role === "assistant" ? "assistant" : "user";
     const content = clip(m.content, 8000).trim();
     if (!content) continue;
@@ -111,8 +125,25 @@ async function callAI(body) {
 
 // ---------- chat (streamed) ----------
 app.post("/api/chat", checkKey, async (req, res) => {
-  const { character, persona, level, memories, history, model } = req.body || {};
+  const { level, memories, model, mode, authorsNote, gen = {} } = req.body || {};
+  let { character, persona, history } = req.body || {};
   if (!character?.name) return res.status(400).json({ error: "character missing" });
+  const charName = clip(character.name, 80), userName = clip(persona?.name, 80) || "User";
+  const M = (s) => macros(s, charName, userName);
+  character = Object.fromEntries(Object.entries(character).map(([k, v]) => [k, typeof v === "string" ? M(v) : v]));
+  persona = { ...persona, bio: M(persona?.bio) };
+  history = (history || []).map((m) => ({ role: m.role, content: M(m.content) }));
+
+  // Continue / impersonate are asked for with a final instruction turn.
+  if (mode === "continue") {
+    history.push({ role: "user", content: "[Continue your previous reply from exactly where it stopped. Do not repeat any of it, do not restart; output only the continuation.]" });
+  } else if (mode === "impersonate") {
+    history.push({ role: "user", content: `[Write ${userName}'s next message in this roleplay, from ${userName}'s point of view and in their voice and style so far. Output only that message, nothing from ${charName}.]` });
+  }
+  const msgs = cleanHistory(history, num(gen.context, 4, 300, 60));
+  const note = clip(M(authorsNote), 2000).trim();
+  const lastUser = msgs.findLast((m) => m.role === "user");
+  if (note && lastUser) lastUser.content += `\n\n[Author's note: ${note}]`;
 
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -134,9 +165,10 @@ app.post("/api/chat", checkKey, async (req, res) => {
       body: JSON.stringify({
         model: pickModel(model),
         stream: true,
-        max_tokens: 1200,
-        temperature: 0.9,
-        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories }) }, ...cleanHistory(history)],
+        max_tokens: num(gen.maxTokens, 50, 8000, 800),
+        temperature: num(gen.temperature, 0, 2, 0.9),
+        ...(gen.topP !== "" && gen.topP != null ? { top_p: num(gen.topP, 0, 1, 1) } : {}),
+        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories, customPrompt: M(gen.systemPrompt).trim() }) }, ...msgs],
       }),
     });
     if (!ai.ok) {
