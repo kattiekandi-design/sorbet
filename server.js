@@ -1,17 +1,16 @@
 // Sorbet: AI character companion chat server.
-// Serves the web app from /public and proxies requests to Claude so the API key stays on the server.
+// Serves the web app from /public and sends AI requests to NanoGPT so the API key stays on the server.
 import express from "express";
-import Anthropic from "@anthropic-ai/sdk";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-const MODEL = process.env.CLAUDE_MODEL || "claude-opus-5-5";
-const EFFORT = process.env.CLAUDE_EFFORT || "low"; // chat replies: fast and cheap; raise to "medium" for deeper replies
-const APP_PASSWORD = process.env.APP_PASSWORD || ""; // set this on Render so strangers can't spend your API credits
+const API_URL = (process.env.NANOGPT_BASE_URL || "https://api.nano-gpt.com/api/v1").replace(/\/$/, "") + "/chat/completions";
+const API_KEY = process.env.NANOGPT_API_KEY || "";
+const DEFAULT_MODEL = process.env.NANOGPT_MODEL || "z-ai/glm-5.3";
+const APP_PASSWORD = process.env.APP_PASSWORD || ""; // set this on Render so strangers can't spend your credits
 
-const client = new Anthropic(); // reads ANTHROPIC_API_KEY from the environment
 const app = express();
 app.use(express.json({ limit: "2mb" }));
 app.use(express.static(path.join(here, "public")));
@@ -22,7 +21,7 @@ function checkKey(req, res, next) {
   if (req.get("x-app-key") === APP_PASSWORD) return next();
   res.status(401).json({ error: "password required" });
 }
-app.get("/api/ping", checkKey, (_req, res) => res.json({ ok: true, model: MODEL }));
+app.get("/api/ping", checkKey, (_req, res) => res.json({ ok: true, model: DEFAULT_MODEL }));
 
 // ---------- prompt building ----------
 const LEVELS = ["Stranger", "Acquaintance", "Friend", "Close Friend", "Confidant", "Soulmate"];
@@ -66,7 +65,7 @@ HOW TO WRITE
 - Keep it in a PG-13 range.`;
 }
 
-// Claude needs alternating user/assistant turns starting with "user".
+// Keep turns alternating user/assistant and starting with "user" (some models require it).
 function cleanHistory(history) {
   const out = [];
   for (const m of (history || []).slice(-60)) {
@@ -82,27 +81,29 @@ function cleanHistory(history) {
   return out;
 }
 
-const baseParams = () => ({
-  model: MODEL,
-  output_config: { effort: EFFORT },
-  // If Claude declines a request, the API retries it on a fallback model instead of stopping.
-  betas: ["server-side-fallback-2026-07-01"],
-  fallbacks: "default",
-});
+// Some models put their reasoning inside <think>...</think> in the reply text: hide it.
+const stripThink = (s) => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+const pickModel = (m) => (typeof m === "string" && /^[\w./:@-]{2,120}$/.test(m.trim()) ? m.trim() : DEFAULT_MODEL);
 
-function textOf(msg) {
-  return msg.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-}
-
-function apiError(res, err) {
-  console.error(err);
-  const status = err instanceof Anthropic.APIError && err.status ? err.status : 500;
-  if (!res.headersSent) res.status(status >= 400 ? status : 500).json({ error: err.message || "AI request failed" });
+async function callAI(body) {
+  if (!API_KEY) throw Object.assign(new Error("No NanoGPT key: set NANOGPT_API_KEY on the server."), { status: 500 });
+  const res = await fetch(API_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json", Accept: body.stream ? "text/event-stream" : "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    let msg = txt;
+    try { const j = JSON.parse(txt); msg = j.error?.message || j.error || j.message || txt; } catch {}
+    throw Object.assign(new Error(`NanoGPT ${res.status}: ${clip(typeof msg === "string" ? msg : JSON.stringify(msg), 300)}`), { status: res.status });
+  }
+  return res;
 }
 
 // ---------- chat (streamed) ----------
 app.post("/api/chat", checkKey, async (req, res) => {
-  const { character, persona, level, memories, history } = req.body || {};
+  const { character, persona, level, memories, history, model } = req.body || {};
   if (!character?.name) return res.status(400).json({ error: "character missing" });
 
   res.writeHead(200, {
@@ -112,24 +113,74 @@ app.post("/api/chat", checkKey, async (req, res) => {
     "X-Accel-Buffering": "no",
   });
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const ctrl = new AbortController();
+  // Stop the AI request if the user leaves mid-reply (listen on res: req "close" fires as soon as the body is read).
+  res.on("close", () => { if (!res.writableEnded) ctrl.abort(); });
 
   try {
-    const stream = client.beta.messages.stream({
-      ...baseParams(),
-      max_tokens: 4000,
-      system: [{ type: "text", text: chatSystem({ character, persona, level, memories }), cache_control: { type: "ephemeral" } }],
-      messages: cleanHistory(history),
+    if (!API_KEY) throw new Error("No NanoGPT key: set NANOGPT_API_KEY on the server.");
+    const ai = await fetch(API_URL, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({
+        model: pickModel(model),
+        stream: true,
+        max_tokens: 1200,
+        temperature: 0.9,
+        messages: [{ role: "system", content: chatSystem({ character, persona, level, memories }) }, ...cleanHistory(history)],
+      }),
     });
-    // Stop paying for tokens if the user leaves mid-reply (listen on res: req "close" fires as soon as the body is read).
-    res.on("close", () => { if (!res.writableEnded) stream.abort(); });
-    for await (const ev of stream) {
-      if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") send({ t: ev.delta.text });
+    if (!ai.ok) {
+      const txt = await ai.text().catch(() => "");
+      let msg = txt; try { const j = JSON.parse(txt); msg = j.error?.message || j.error || j.message || txt; } catch {}
+      throw new Error(`NanoGPT ${ai.status}: ${clip(typeof msg === "string" ? msg : JSON.stringify(msg), 300)}`);
     }
-    const final = await stream.finalMessage();
-    if (final.stop_reason === "refusal") send({ refusal: true });
+
+    // Read OpenAI-style SSE and forward only the visible text, skipping any <think> block.
+    const reader = ai.body.getReader(), dec = new TextDecoder();
+    let buf = "", pending = "", inThink = false;
+    const emit = (chunk) => {
+      pending += chunk;
+      for (;;) {
+        if (inThink) {
+          const end = pending.indexOf("</think>");
+          if (end < 0) { pending = pending.slice(-8); return; }
+          pending = pending.slice(end + 8); inThink = false;
+        } else {
+          const start = pending.indexOf("<think>");
+          if (start < 0) {
+            const keep = pending.lastIndexOf("<"); // hold back a possible partial "<think>" tag
+            const safe = keep >= 0 && pending.length - keep < 7 ? pending.slice(0, keep) : pending;
+            if (safe) send({ t: safe });
+            pending = pending.slice(safe.length);
+            return;
+          }
+          if (start > 0) send({ t: pending.slice(0, start) });
+          pending = pending.slice(start + 7); inThink = true;
+        }
+      }
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") continue;
+        let j; try { j = JSON.parse(data); } catch { continue; }
+        if (j.error) throw new Error(j.error.message || "AI error");
+        const piece = j.choices?.[0]?.delta?.content;
+        if (piece) emit(piece);
+      }
+    }
+    if (pending && !inThink) send({ t: pending });
     send({ done: true });
   } catch (err) {
-    if (err?.name !== "APIUserAbortError") {
+    if (err?.name !== "AbortError") {
       console.error(err);
       send({ error: err.message || "AI request failed" });
     }
@@ -145,24 +196,10 @@ function transcript(history, character, persona, n = 30) {
     .join("\n");
 }
 
-const CHARACTER_SCHEMA = {
-  type: "object",
-  properties: {
-    name: { type: "string" },
-    tagline: { type: "string" },
-    emoji: { type: "string" },
-    personality: { type: "string" },
-    scenario: { type: "string" },
-    greeting: { type: "string" },
-  },
-  required: ["name", "tagline", "emoji", "personality", "scenario", "greeting"],
-  additionalProperties: false,
-};
-
 app.post("/api/generate", checkKey, async (req, res) => {
-  const { kind, character, persona, history, level, text, idea } = req.body || {};
+  const { kind, character, persona, history, level, text, idea, model } = req.body || {};
   const you = clip(persona?.name, 80) || "the user";
-  let prompt, system, schema;
+  let prompt, system, json = false;
 
   if (kind !== "character" && !character?.name) return res.status(400).json({ error: "character missing" });
   const sheet = character ? characterSheet(character) : "";
@@ -185,30 +222,36 @@ app.post("/api/generate", checkKey, async (req, res) => {
       prompt = `Character:\n${sheet}\n\nRelationship with ${you}: ${LEVELS[level | 0] || "Stranger"}.\n\nRecent chat:\n${transcript(history, character, persona, 40)}\n\nWrite tonight's diary entry by ${character.name}: 120-220 words, first person, honest and a little vulnerable, reflecting on ${you} and today's conversation in their own voice. Start with "Dear diary," and output only the entry.`;
       break;
     case "character":
-      system = "You design original characters for a companion chat app. Make them vivid, specific and pleasant to talk with. Never copy existing copyrighted characters.";
-      prompt = `Create a character from this idea: "${clip(idea, 600) || "surprise me"}".\npersonality: 120-200 words covering looks, personality, background, quirks, how they talk.\nscenario: 1-2 sentences on the setting where they meet the user.\ngreeting: their first chat message, 1-3 sentences with an *action* in asterisks.\nemoji: one emoji for their avatar.\ntagline: under 10 words.`;
-      schema = CHARACTER_SCHEMA;
+      system = "You design original characters for a companion chat app. Make them vivid, specific and pleasant to talk with. Never copy existing copyrighted characters. Reply with a JSON object only.";
+      prompt = `Create a character from this idea: "${clip(idea, 600) || "surprise me"}".\nReturn JSON with exactly these string fields:\n- name\n- tagline: under 10 words\n- emoji: one emoji for their avatar\n- personality: 120-200 words covering looks, personality, background, quirks, how they talk\n- scenario: 1-2 sentences on the setting where they meet the user\n- greeting: their first chat message, 1-3 sentences with an *action* in asterisks`;
+      json = true;
       break;
     default:
       return res.status(400).json({ error: "unknown kind" });
   }
 
   try {
-    const params = {
-      ...baseParams(),
-      max_tokens: 4000,
-      system,
-      messages: [{ role: "user", content: prompt }],
+    const body = {
+      model: pickModel(model),
+      max_tokens: 1500,
+      temperature: 0.9,
+      messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
     };
-    if (schema) params.output_config = { ...params.output_config, format: { type: "json_schema", schema } };
-    const msg = await client.beta.messages.create(params);
-    if (msg.stop_reason === "refusal") return res.status(422).json({ error: "The AI declined this one. Try rephrasing." });
-    const out = textOf(msg);
-    if (schema) return res.json({ data: JSON.parse(out) });
+    if (json) body.response_format = { type: "json_object" };
+    const ai = await callAI(body);
+    const j = await ai.json();
+    const out = stripThink(j.choices?.[0]?.message?.content || "");
+    if (!out) return res.status(502).json({ error: "The AI sent back an empty reply. Try again or pick another model." });
+    if (json) {
+      const m = out.match(/\{[\s\S]*\}/);
+      try { return res.json({ data: JSON.parse(m ? m[0] : out) }); }
+      catch { return res.status(502).json({ error: "The AI didn't return a usable character. Try again." }); }
+    }
     res.json({ text: out });
   } catch (err) {
-    apiError(res, err);
+    console.error(err);
+    res.status(err.status >= 400 ? err.status : 500).json({ error: err.message || "AI request failed" });
   }
 });
 
-app.listen(PORT, () => console.log(`Sorbet running on http://localhost:${PORT} (model ${MODEL})`));
+app.listen(PORT, () => console.log(`Sorbet running on http://localhost:${PORT} (default model ${DEFAULT_MODEL})`));

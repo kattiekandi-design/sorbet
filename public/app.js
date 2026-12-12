@@ -113,6 +113,7 @@
     character: { name: c.name, tagline: c.tagline, personality: c.personality, scenario: c.scenario, style: c.style },
     persona: S.persona,
     level: levelOf(S.xp[c.id] || 0),
+    model: S.settings.model || "",
   });
   const plainHistory = (id) => chatOf(id).map(({ role, content }) => ({ role, content }));
 
@@ -352,7 +353,7 @@
   $("#btn-ai-fill").addEventListener("click", async (e) => {
     const b = e.target; b.disabled = true; b.textContent = "…";
     try {
-      const { data } = await generate({ kind: "character", idea: $("#e-idea").value });
+      const { data } = await generate({ kind: "character", idea: $("#e-idea").value, model: S.settings.model || "" });
       $("#e-name").value = data.name; $("#e-tagline").value = data.tagline; $("#e-personality").value = data.personality;
       $("#e-scenario").value = data.scenario; $("#e-greeting").value = data.greeting; $("#e-emoji").value = data.emoji;
       previewAvatar(); toast("Drafted! Tweak anything, then save.");
@@ -418,10 +419,10 @@
   // ---------- me ----------
   function renderMe() {
     $("#p-name").value = S.persona.name || ""; $("#p-bio").value = S.persona.bio || "";
-    $("#s-tts").checked = !!S.settings.tts; $("#s-key").value = S.settings.appKey || "";
+    $("#s-tts").checked = !!S.settings.tts; $("#s-key").value = S.settings.appKey || ""; $("#s-model").value = S.settings.model || "";
   }
   $("#btn-save-persona").onclick = () => { S.persona = { name: $("#p-name").value.trim(), bio: $("#p-bio").value.trim() }; save(); toast("Persona saved"); };
-  $("#btn-save-settings").onclick = () => { S.settings.tts = $("#s-tts").checked; S.settings.appKey = $("#s-key").value; save(); toast("Settings saved"); };
+  $("#btn-save-settings").onclick = () => { S.settings.tts = $("#s-tts").checked; S.settings.appKey = $("#s-key").value; S.settings.model = $("#s-model").value.trim(); save(); toast("Settings saved"); };
   $("#btn-export").onclick = () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));

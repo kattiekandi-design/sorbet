@@ -1,6 +1,6 @@
 # Sorbet 🍧
 
-An AI character-companion chat app (in the spirit of Mochichat), powered by Claude.
+An AI character-companion chat app (in the spirit of Mochichat), powered by NanoGPT (any model they offer).
 
 **Features**
 - Chat with characters: streaming replies, *actions in asterisks*, regenerate, long-press/right-click to copy or delete a message
@@ -16,20 +16,16 @@ An AI character-companion chat app (in the spirit of Mochichat), powered by Clau
 ## Run locally
 ```
 npm install
-set ANTHROPIC_API_KEY=sk-ant-...      (PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-...")
+$env:NANOGPT_API_KEY="your-nanogpt-key"
 npm start
 ```
 Open http://localhost:3000
 
 ## Deploy on Render
-1. Put this folder in a GitHub repo (private is fine).
-2. On Render: **New → Blueprint** and pick the repo (it reads `render.yaml`), or **New → Web Service** with build `npm install` and start `npm start`.
-3. Set environment variables:
-   - `ANTHROPIC_API_KEY`: your key from https://console.anthropic.com
-   - `APP_PASSWORD`: **strongly recommended**, otherwise anyone with the URL can chat on your credits. Enter the same password in the app under **Me → Settings**.
-   - `CLAUDE_MODEL` (optional): defaults to `claude-opus-5-5`. `claude-sonnet-5-5` is about half the price; `claude-haiku-5-5` is much cheaper.
-   - `CLAUDE_EFFORT` (optional): `low` (default, fast chat replies) or `medium`.
+1. Render: **New → Blueprint**, pick this repo (it reads `render.yaml`).
+2. Fill in:
+   - `NANOGPT_API_KEY`: your key from nano-gpt.com (Account / API).
+   - `APP_PASSWORD`: any password. Enter the same one in the app under **Me → Settings**, so nobody else can use your credits.
+   - `NANOGPT_MODEL` (optional): default model, `z-ai/glm-5.3`. You can also pick a model per device in the app under **Me → Settings → AI model**. Full list: https://api.nano-gpt.com/api/v1/models
 
 Free Render instances sleep when idle, so the first message after a while can take ~30 s.
-
-If Claude declines a message, the server's refusal fallback (`fallbacks: "default"`) automatically retries it on another model.
